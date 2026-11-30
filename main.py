@@ -37,6 +37,7 @@ dotenv.load_dotenv()
 
 from forecasting_tools import GeneralLlm, MetaculusClient, MonetaryCostManager
 
+import anthropic_credit
 from bot import ForecasterBot
 
 logger = logging.getLogger(__name__)
@@ -135,6 +136,15 @@ class _DirectFirst:
     reason the same at the same effort (measured with claude_direct_replay.py
     on 56 questions). It keeps the OpenRouter name, so records and comments
     stay comparable over time.
+
+    The Claude-only runs (ANTHROPIC_FALLBACK=0) never call OpenRouter, so
+    there a failed direct call made the member fail, and with the credit gone
+    (2026-11-04 to 11-19) Market Pulse had no forecast at all. There, when the
+    API refuses the call for credit (anthropic_credit.py), the same model on
+    the Claude Code CLI answers instead, on the bot maker's Claude
+    subscription (_member_stand_in), and the answer names it (_Answered).
+    After the first refusal of the process the direct call is not made again.
+    CLAUDE_ONLY_FALLBACK=0 keeps the member failing.
     """
 
     def __init__(self, openrouter_model: str, temperature: float, timeout: int) -> None:
@@ -144,15 +154,24 @@ class _DirectFirst:
         # Anthropic API with a hyphen (claude-opus-5-5).
         self._direct = _thinker(f"{provider}/{name.replace('.', '-')}", temperature, timeout)
         self._backup = _thinker(openrouter_model, temperature, timeout)
+        # Built only in the Claude-only runs: elsewhere OpenRouter answers.
+        self._stand_in = (_member_stand_in(name.replace(".", "-"))
+                          if os.getenv("ANTHROPIC_FALLBACK", "").strip() == "0" else None)
 
     async def invoke(self, prompt: str) -> str:
+        if self._stand_in is not None and anthropic_credit.latched() is not None:
+            return await self._stand_in.invoke(prompt)
         try:
             return await self._direct.invoke(prompt)
         except Exception as exc:
             # ANTHROPIC_FALLBACK=0 (the Claude-only runs) keeps every call off
-            # the OpenRouter key: the member fails instead.
+            # the OpenRouter key: the member fails instead, unless the API
+            # refused it for credit and Claude Code can answer.
             if os.getenv("ANTHROPIC_FALLBACK", "").strip() == "0":
-                raise
+                if self._stand_in is None or not anthropic_credit.refused(exc):
+                    raise
+                _refused_for_credit(exc, self.model, self._stand_in.spec)
+                return await self._stand_in.invoke(prompt)
             logger.warning(f"Direct Anthropic call for {self.model} failed ({type(exc).__name__}); using OpenRouter")
             return await self._backup.invoke(prompt)
 
@@ -315,6 +334,243 @@ def _seat(entry: str, members: list[str], seated: set[str]):
         return _member(fallback)
 
 
+# ---------------------------------------------------------------------------
+# Claude Code behind the Anthropic API, for the seats that need its credit
+# ---------------------------------------------------------------------------
+
+# Seconds the agent on Claude Code has for a question when it stands in for
+# the agent on the API (AGENT_FALLBACK_TIME_LIMIT overrides it), the wait for
+# a free CLI slot and the repair call included; the CLI call itself ends 10
+# seconds earlier. Seven agent calls through the CLI took 43 to 164 seconds
+# at xhigh on 2026-11-15 (cc_forecaster.py), up to three at once.
+AGENT_FALLBACK_TIME_LIMIT = 420
+
+# The Fall 2026 FutureEval tournament, whose questions AGENT_MEMBER_SPEC_FALL
+# gives an agent of their own (_SeatByTournament).
+FALL_PROJECT_ID = 33121
+
+
+def _seconds(name: str, default: float, what: str) -> float | None:
+    """A time limit from the variable `name` (empty: `default`); None, with a warning, when it is not a number of seconds below a day."""
+    raw = (os.getenv(name) or "").strip()
+    try:
+        value = float(raw or default)
+    except ValueError:
+        value = float("nan")
+    if not 0 < value < 86400:  # also nan and inf, which int() cannot take
+        logger.warning(f"{what}: {name} is not a number of seconds below a day: {raw!r}")
+        return None
+    return value
+
+
+def _refused_for_credit(exc: BaseException, who: str, spec: str) -> None:
+    """
+    Records the API's refusal for credit (anthropic_credit.latch) and logs
+    it with the API's own message, the phrase alerts.py reads.
+    """
+    first = anthropic_credit.latch(exc)
+    logger.warning(
+        f"The Anthropic API refused {who} ({type(exc).__name__}: {exc}); {spec} on Claude Code answers in its place"
+        + ("; for the rest of this process the seats with a Claude Code stand-in skip the API" if first else "")
+    )
+
+
+class _ClaudeCodeStandIn:
+    """
+    A forecaster on the Claude Code CLI (cc_forecaster.py, the bot maker's
+    Claude subscription) that answers in place of one on the Anthropic API
+    once the API refuses for credit. It is built at its first call, so a
+    process whose credit lasts never loads the module, starts the CLI or
+    reads its credential, and it is built once: when Claude Code cannot run
+    (no CLI or credential, CC_NOT_BEFORE, the run's hold file) every call
+    raises CreditExhausted with the API's refusal. Each call has `limit`
+    seconds, the wait for a free CLI slot and the repair call included; the
+    CLI call itself ends 10 seconds earlier, as for a Claude Code member, and
+    every call ends before RUN_DEADLINE_S (_claude_code). The answer names
+    the forecaster that wrote it (_Answered).
+    """
+
+    def __init__(self, spec: str, limit: float, what: str) -> None:
+        self.spec, self._limit, self._what = spec, limit, what
+        self._forecaster = None
+        self._built = False
+        self._lock = asyncio.Lock()
+
+    async def _get(self):
+        async with self._lock:
+            if not self._built:
+                self._built = True
+                # In a thread: available() runs the CLI's local commands while
+                # the other members' calls are in flight on the event loop.
+                built = await asyncio.to_thread(_claude_code, [self.spec], self._what)
+                self._forecaster = next(iter(built), None)
+                if self._forecaster is not None:
+                    self._forecaster.time_limit_s = max(1, int(self._limit - 10))
+                    logger.info(f"Claude Code {self._forecaster.model}, {self._what}: {self._limit:.0f} s per question")
+        return self._forecaster
+
+    async def invoke(self, prompt: str) -> "_Answered":
+        forecaster = await self._get()
+        if forecaster is None:
+            refusal = anthropic_credit.latched() or "the Anthropic API refused this process for credit"
+            raise anthropic_credit.CreditExhausted(f"{refusal}; Claude Code ({self.spec}) cannot run in this process")
+        try:
+            text = await asyncio.wait_for(forecaster.invoke(prompt), self._limit)
+        except TimeoutError as exc:
+            if str(exc):  # the CLI call's own limit, which names itself
+                raise
+            raise TimeoutError(f"{forecaster.model} gave no answer in {self._limit:.0f}s") from None
+        return _Answered(text, forecaster.model)
+
+
+def _member_stand_in(model: str):
+    """
+    The Claude Code stand-in of a Claude member of the Claude-only runs:
+    claudecode/<model>@<REASONING_EFFORT>, with CC_MEMBER_TIME_LIMIT seconds
+    like a Claude Code member. None with CLAUDE_ONLY_FALLBACK=0 or a limit
+    that is not a number of seconds.
+    """
+    if (os.getenv("CLAUDE_ONLY_FALLBACK") or "").strip() == "0":
+        return None
+    effort = REASONING_EFFORT if REASONING_EFFORT in ("low", "medium", "high", "xhigh", "max") else "high"
+    spec = f"claudecode/{model}@{effort}"
+    limit = _seconds("CC_MEMBER_TIME_LIMIT", CC_MEMBER_TIME_LIMIT, f"Claude Code stand-in {spec} skipped")
+    return None if limit is None else _ClaudeCodeStandIn(spec, limit, f"stand-in for {model}")
+
+
+class _AgentChain:
+    """
+    The agent's seat on the Anthropic API (agent_forecaster.py) with an agent
+    on Claude Code behind it (_ClaudeCodeStandIn). When the API refuses the
+    agent for credit (anthropic_credit.py), Claude Code answers in the same
+    call, and after that first refusal every later question of the process
+    goes to Claude Code without asking the API again. When Claude Code does
+    not answer either (no CLI or credential, its usage limit or hold file,
+    the run's deadline, its own time limit, an error), the seat fails as it
+    did before the stand-in existed, and the reserve covers it. Any other
+    failure of the API agent is raised as before, and its answers are
+    returned as they came; one of Claude Code names its forecaster
+    (_Answered), which bot._ask_models records and pools.
+    """
+
+    def __init__(self, agent, stand_in: _ClaudeCodeStandIn) -> None:
+        self.model = agent.model
+        self.record_name = agent.record_name
+        self._agent, self._stand_in = agent, stand_in
+
+    async def invoke(self, prompt: str) -> str:
+        if anthropic_credit.latched() is None:
+            try:
+                return await self._agent.invoke(prompt)
+            except Exception as exc:
+                if not anthropic_credit.refused(exc):
+                    raise
+                _refused_for_credit(exc, self.record_name, self._stand_in.spec)
+        return await self._stand_in.invoke(prompt)
+
+
+def _agent_stand_in(agent, members: list[str]):
+    """
+    The Claude Code stand-in of an agent on the Anthropic API:
+    AGENT_FALLBACK_SPEC, by default the same model and effort as
+    claudecode-agent/<model>@<effort>, with AGENT_FALLBACK_TIME_LIMIT
+    seconds. None with AGENT_FALLBACK=0; None with a warning for a spec that
+    is not a Claude Code forecaster, one that already answers as a member or
+    as RESERVE_MODEL (the pool and the records would hold two answers under
+    one name), or a limit that is not a number of seconds.
+    """
+    if (os.getenv("AGENT_FALLBACK") or "").strip() == "0":
+        return None
+    spec = (os.getenv("AGENT_FALLBACK_SPEC") or "").strip() or f"claudecode-agent/{agent.api_model}@{agent.effort}"
+    alone = f"{agent.record_name} keeps the seat alone, as with AGENT_FALLBACK=0"
+    if not spec.startswith(("claudecode-agent/", "claudecode/")) or "|" in spec or "+" in spec:
+        logger.warning(f"AGENT_FALLBACK_SPEC {spec!r} is not a Claude Code forecaster, written "
+                       f"claudecode-agent/<model>@<effort> or claudecode/<model>@<effort>; {alone}")
+        return None
+    named = {part.strip() for member in members for part in member.split("|")}
+    if spec in named or spec == os.getenv("RESERVE_MODEL", "").strip():
+        logger.warning(f"AGENT_FALLBACK_SPEC {spec} already answers as a member or as RESERVE_MODEL: the pool and "
+                       f"the records would hold two of its answers under one name; {alone}")
+        return None
+    what = f"stand-in for the agent {agent.record_name}"
+    limit = _seconds("AGENT_FALLBACK_TIME_LIMIT", AGENT_FALLBACK_TIME_LIMIT, f"Claude Code {what} skipped")
+    return None if limit is None else _ClaudeCodeStandIn(spec, limit, what)
+
+
+def _agent_seat(spec: str, members: list[str], what: str = "agent member"):
+    """
+    The forecaster that takes the agent's seat for one spec (AGENT_MEMBER_SPEC
+    or AGENT_MEMBER_SPEC_FALL), or None. "claudecode-agent/<model>@<effort>"
+    runs on the Claude Code CLI and the Claude subscription instead of the
+    Anthropic credit: without the CLI or its credential there is no agent
+    member and the reserve covers the seat. Any other spec is the agent on
+    the Anthropic API, which needs ANTHROPIC_API_KEY, with its Claude Code
+    stand-in for when the credit runs out (_AgentChain; AGENT_FALLBACK=0
+    leaves it alone, as before 2026-11-29).
+    """
+    if spec.startswith("claudecode-agent/"):
+        return next(iter(_claude_code([spec], what)), None)
+    if not os.getenv("ANTHROPIC_API_KEY", "").strip():
+        return None
+    from agent_forecaster import AgentForecaster
+
+    agent = AgentForecaster.from_spec(spec)
+    agent.record_name = spec
+    stand_in = _agent_stand_in(agent, members)
+    return agent if stand_in is None else _AgentChain(agent, stand_in)
+
+
+def _in_tournament(question, tournament) -> bool:
+    """
+    Whether a question belongs to a tournament, given as its project id or
+    slug: the question's default project, or a tournament or question series
+    its post lists. A Fall 2026 question has default project 33121
+    (fall-futureeval-2026), which is also its one tournament; a MiniBench
+    question has its round's project (33169 in round 5) with the slug
+    "minibench" (checked on 255 posts read on 2026-11-29).
+    """
+    wanted = str(tournament).strip().lower()
+    found = {str(getattr(question, "default_project_id", None))}
+    found.update(str(slug).lower() for slug in getattr(question, "tournament_slugs", None) or [])
+    post = getattr(question, "api_json", None)
+    projects = (post.get("projects") if isinstance(post, dict) else None) or {}
+    listed = [projects.get("default_project")] + list(projects.get("tournament") or []) + list(
+        projects.get("question_series") or [])
+    for entry in listed:
+        if isinstance(entry, dict):
+            found.update({str(entry.get("id")), str(entry.get("slug")).lower()})
+    return wanted in found
+
+
+class _SeatByTournament:
+    """
+    The agent's seat with one forecaster for the questions of one tournament
+    (AGENT_MEMBER_SPEC_FALL on the Fall tournament's) and another for the
+    rest (AGENT_MEMBER_SPEC, on MiniBench's). bot._ask_models asks
+    for_question() which one answers a question and records and pools the
+    answer under that one's name; None leaves the seat empty on the question,
+    and the reserve covers it. The tournament is read from the question
+    itself (_in_tournament), so a run over both tournaments, or a limited run
+    that mixes their questions, gives each question the right agent.
+    """
+
+    def __init__(self, default, chosen, tournament) -> None:
+        self._default, self._chosen, self._tournament = default, chosen, tournament
+        self.seats = tuple(seat for seat in (default, chosen) if seat is not None)
+        self.model = self.seats[0].model
+        names = [getattr(seat, "record_name", seat.model) if seat is not None else "no agent" for seat in (default, chosen)]
+        # For the bot's log line only: each answer is recorded under the name
+        # of the forecaster chosen for its question.
+        self.record_name = f"{names[0]} ({names[1]} on tournament {tournament})"
+
+    def for_question(self, question):
+        return self._chosen if _in_tournament(question, self._tournament) else self._default
+
+    async def invoke(self, prompt: str) -> str:
+        # Not reached: bot._ask_models picks the seat of each question first.
+        return await self.seats[0].invoke(prompt)
+
+
 TOURNAMENT_URLS = {
     "tournament": "https://www.metaculus.com/tournament/fall-futureeval-2026/",
     "minibench": "https://www.metaculus.com/aib/minibench",
@@ -378,21 +634,25 @@ def build_bot(publish: bool, samples: int) -> ForecasterBot:
     # sets. That choice was made after seeing the live data and then held in
     # the replay, so RESERVE_MODEL keeps GPT-6.1 Sol answering every question:
     # recorded as a shadow, and pooled only when fewer than two members answer
-    # (the agent needs the Anthropic credit and can time out).
+    # (the agent needs the Anthropic credit and can time out). When that
+    # credit runs out, the same agent on Claude Code takes the seat
+    # (_agent_seat, _AgentChain; AGENT_FALLBACK=0 turns it off).
     agent_member = None
     if seats_on and os.getenv("AGENT_MEMBER", "").strip() == "1":
         agent_spec = os.getenv("AGENT_MEMBER_SPEC", "").strip() or "agent/claude-sonnet-5-5@xhigh"
-        if agent_spec.startswith("claudecode-agent/"):
-            # The agent's seat on the Claude Code CLI and the Claude
-            # subscription instead of the Anthropic credit. Without the CLI
-            # or its credential there is no agent member and the reserve
-            # covers the seat.
-            agent_member = next(iter(_claude_code([agent_spec], "agent member")), None)
-        elif os.getenv("ANTHROPIC_API_KEY", "").strip():
-            from agent_forecaster import AgentForecaster
-
-            agent_member = AgentForecaster.from_spec(agent_spec)
-            agent_member.record_name = agent_spec
+        agent_member = _agent_seat(agent_spec, _members)
+        # AGENT_MEMBER_SPEC_FALL gives the Fall tournament's questions an
+        # agent of their own (for example Opus 5.5 there and Sonnet 5.5 on
+        # MiniBench), chosen per question (_SeatByTournament). Empty, or the
+        # same spec, keeps one agent on every question.
+        fall_spec = os.getenv("AGENT_MEMBER_SPEC_FALL", "").strip()
+        if fall_spec and fall_spec != agent_spec:
+            fall_seat = _agent_seat(fall_spec, _members, "agent member of the Fall tournament")
+            if fall_seat is None:
+                logger.warning(f"AGENT_MEMBER_SPEC_FALL {fall_spec} cannot take the seat in this run; the Fall questions "
+                               f"get {agent_spec if agent_member is not None else 'no agent member'} like the others")
+            else:
+                agent_member = _SeatByTournament(agent_member, fall_seat, FALL_PROJECT_ID)
         if agent_member is not None:
             ensemble.append(agent_member)
 
@@ -441,7 +701,8 @@ def build_bot(publish: bool, samples: int) -> ForecasterBot:
             variants = prompt_variants.VARIANTS
         except Exception as exc:  # noqa: BLE001 - a shadow must never stop a run
             logger.warning(f"prompt_variants.py did not load: {type(exc).__name__}: {exc}")
-    seated = {member.model for member in ensemble}
+    # Both forecasters of a seat chosen per tournament count as seated.
+    seated = {seat.model for member in ensemble for seat in getattr(member, "seats", (member,))}
     cc_shadows = []
     built = _claude_code([spec.partition("+")[0] for spec in cc_specs], "shadows") if cc_specs else []
     for spec, forecaster in zip(cc_specs, built):
@@ -861,7 +1122,12 @@ def _add_open_by_time(listed: list, client: MetaculusClient, tournament_id, now=
 # FutureEval, which the tournament-funded key and the sponsored AskNews plan
 # are not meant for (Metaculus asked to keep its key on FutureEval and
 # MiniBench, 2026-10-12). "none" matches no provider, so research is Claude's
-# web search plus the resolution source download.
+# web search plus the resolution source download. Without Anthropic credit
+# the members answer through Claude Code (_DirectFirst), the research keeps
+# only its free sections (the resolution source and the market statistics:
+# bot.run_research stops asking Claude's search after the first refusal),
+# and binary answers are read by code instead of the parser model
+# (bot._parse_binary).
 CLAUDE_ONLY = {
     "FORECAST_MODEL": "anthropic/claude-sonnet-5",
     "RESEARCH_MODEL": "anthropic/claude-sonnet-5",
@@ -880,6 +1146,11 @@ CLAUDE_ONLY = {
     "MARKET_QUERY": "0",
     "GAP_FILL": "0",
     "SUPERVISOR": "0",
+    # Claude Code answers for a Claude member the API refuses for credit
+    # (_DirectFirst). The workflow stops each of these runs at 900 seconds
+    # (`timeout 900` in forecast.yml): 720 leaves the same 180 for the
+    # closing lines as the main mode's 1320 of 1500.
+    "RUN_DEADLINE_S": "720",
 }
 
 

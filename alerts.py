@@ -33,6 +33,8 @@ import re
 import subprocess
 import sys
 
+from anthropic_credit import CREDIT_PHRASE
+
 PREFIX = "Bot alert: "
 SECTION = re.compile(r"Mode\s+: (\w+)")
 RESULT = re.compile(r"Questions forecast: (\d+)\. Failures: (\d+)\.")
@@ -57,14 +59,18 @@ def find_alerts(run: list[str], coverage: list[str], key_remaining: float | None
     """(title, body) per problem seen in this run."""
     alerts: list[tuple[str, str]] = []
 
-    credit = [line for line in run if "credit balance is too low" in line]
+    # The phrase is the API's own message (anthropic_credit.py), which main.py
+    # also reads to move the agent's seat to Claude Code.
+    credit = [line for line in run if CREDIT_PHRASE in line]
     if credit:
         alerts.append((
             "Anthropic credit exhausted",
-            f"The Anthropic API refused {len(credit)} calls in this run with \"credit balance is too low\".\n\n"
-            "While it lasts: the agentic forecaster does not answer (the reserve model takes its seat), Claude's web "
-            "search and the Claude member fall back to the OpenRouter key, and the Claude-only tournaments "
-            "(Market Pulse) are not forecast at all.\n\n"
+            f"The Anthropic API refused calls in this run with \"{CREDIT_PHRASE}\" ({len(credit)} log line(s)).\n\n"
+            "While it lasts: the agentic forecaster's seat goes to the same agent on Claude Code, on the Claude "
+            "subscription (AGENT_FALLBACK), and the reserve model takes the seat when Claude Code cannot answer; "
+            "Claude's web search and the Claude member fall back to the OpenRouter key; the Claude-only tournaments "
+            "(Market Pulse) are forecast by the same Claude models on Claude Code (CLAUDE_ONLY_FALLBACK), with the "
+            "free research sources only. Those Claude Code calls draw on the subscription's usage limits.\n\n"
             "Fix: add credit in the Anthropic Console, or wait for the monthly renewal. Close this issue afterwards.",
         ))
 

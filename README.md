@@ -39,7 +39,11 @@ skipped):
    anything newer, primary documents, data it can compute on. A third model,
    GPT-6.1 Sol, answers as a reserve: it is recorded on every question and
    joins the pool only when fewer than two forecasters answer (the agent
-   runs on the bot maker's Anthropic credit and has a time limit). Binary
+   runs on the bot maker's Anthropic credit and has a time limit). When the
+   Anthropic API refuses the agent for credit, the same agent on the Claude
+   Code CLI takes its seat for the rest of the run's iteration, on the bot
+   maker's Claude subscription (`AGENT_FALLBACK`); the reserve covers the
+   seat when Claude Code cannot answer either. Binary
    probabilities are averaged in log-odds, multiple-choice probabilities are averaged per
    option, and numeric and discrete distributions are combined by the
    pointwise median of their CDFs (each model's percentiles are read by code
@@ -57,7 +61,10 @@ skipped):
    containing each model's forecast and reasoning.
 
 Every model's forecast is also appended to `logs/forecasts.jsonl`, so each
-model can be scored separately once questions resolve.
+model can be scored separately once questions resolve. The record of an
+agent member also says what the first line of its answer reports about the
+resolution source: `source_opened` is `true` for "(opened: yes)", `false`
+for "(opened: no, <reason>)" and `null` when the line says neither.
 
 **How the agent became a member.** It ran as a shadow first: recorded after
 each forecast was published, never pooled. The rule written before the data
@@ -156,7 +163,32 @@ that says how to replace the token. Either way the hold file
 (`logs/cc_hold.json` on GitHub Actions) keeps the later iterations of the
 same run from calling again, until the reset time when the CLI gives one; a
 new run starts without it, and `CC_NOT_BEFORE` holds every run.
-`--claude-only` runs do not use these forecasters.
+
+**Claude Code when the Anthropic credit runs out.** The monthly API credit
+ran out on 2026-11-03 and came back on the 21st: the agent did not answer
+in between, and Market Pulse had no forecast from 2026-11-04 to 11-19. Two
+seats now go to Claude Code when the Anthropic API refuses a call for credit
+(its message "credit balance is too low", the phrase `alerts.py` reads, or a
+`billing_error`; `anthropic_credit.py`):
+
+- the agent's seat (`AGENT_FALLBACK`): the agent on Claude Code,
+  `claudecode-agent/<model>@<effort>` with the API agent's model and effort
+  unless `AGENT_FALLBACK_SPEC` names another, with
+  `AGENT_FALLBACK_TIME_LIMIT` seconds per question;
+- in `--claude-only` runs, each Claude member (`CLAUDE_ONLY_FALLBACK`): the
+  same model as `claudecode/<model>@<REASONING_EFFORT>`, with
+  `CC_MEMBER_TIME_LIMIT` seconds. Those runs still never call OpenRouter or
+  AskNews; their research keeps the free sections (the resolution source
+  and the market statistics), and binary answers are read by code because
+  the parser model is also on the Anthropic API.
+
+After the first refusal, the rest of that process asks Claude Code directly,
+without calling the API again. Records and comments name the forecaster that
+answered. When Claude Code cannot answer (no CLI or credential, its usage
+limit or hold file, the deadline, its time limit, an error), the seat fails as
+before: the reserve covers the agent, and a Claude-only member is missing.
+Nothing changes while the credit lasts: the CLI is not even started. Other
+`--claude-only` runs use no Claude Code forecaster.
 
 OpenAI and Anthropic models are called through OpenRouter. Without an
 OpenRouter key the bot falls back to the Metaculus LLM proxy, authenticated
@@ -203,7 +235,7 @@ Without `--publish` the bot runs the full pipeline but submits nothing.
 | `--publish` | submit forecasts and comments to Metaculus |
 | `--limit N` | forecast at most N questions, alternating question types |
 | `--samples N` | run the forecast step N times per question (default 1) |
-| `--claude-only` | use only the Anthropic API and free sources (the resolution source download, market data), never the OpenRouter key or the sponsored AskNews plan: Claude Sonnet 5 researches with its web search tool, Sonnet 5.5 and Opus 5.5 forecast |
+| `--claude-only` | use only the Anthropic API and free sources (the resolution source download, market data), never the OpenRouter key or the sponsored AskNews plan: Claude Sonnet 5 researches with its web search tool, Sonnet 5.5 and Opus 5.5 forecast; without Anthropic credit the same two models answer on the Claude Code CLI (`CLAUDE_ONLY_FALLBACK`) |
 
 In `market_pulse` and `animal_futures`, tournaments where bots compete with people and may update, the bot forecasts new questions and refreshes old forecasts. Market Pulse scores only the forecast standing at each question's close, so there the bot forecasts once when a question opens and once in its last `REFRESH_FINAL_HOURS` (default 12). In `animal_futures`, scored over time, it refreshes a forecast older than `REFRESH_DAYS` (default 14), or older than 12 hours within 2 days of the close.
 
@@ -236,7 +268,8 @@ All optional; defaults live in `main.py`. See `.env.example`.
 | `PACKET_MODEL` | `openrouter/openai/gpt-5.6-sol` | model that writes the evidence packet, at low effort |
 | `ANTHROPIC_API_KEY` | none | when set, Claude ensemble members are called through the Anthropic API first, with OpenRouter as the fallback |
 | `DIRECT_ANTHROPIC` | on | `0` sends Claude members through OpenRouter only |
-| `ANTHROPIC_FALLBACK` | on | `0` makes a failed direct Claude call fail instead of retrying through OpenRouter (set by `--claude-only`) |
+| `ANTHROPIC_FALLBACK` | on | `0` makes a failed direct Claude call fail instead of retrying through OpenRouter (set by `--claude-only`); a call the API refuses for credit then goes to Claude Code (`CLAUDE_ONLY_FALLBACK`) |
+| `CLAUDE_ONLY_FALLBACK` | on | where `ANTHROPIC_FALLBACK=0` (the `--claude-only` runs), a Claude member the Anthropic API refuses for credit answers as the same model on the Claude Code CLI, `claudecode/<model>@<REASONING_EFFORT>`, with `CC_MEMBER_TIME_LIMIT` seconds, and later calls of the process skip the API; `0` makes the member fail instead |
 | `REFRESH_DAYS` | `14` | age at which a forecast is refreshed in `animal_futures` |
 | `REFRESH_FINAL_HOURS` | `12` | in `market_pulse`, how long before a question's close the single refresh happens |
 | `REFRESH_MAX_PER_RUN` | `8` | most questions forecast per run in those modes, soonest close first |
@@ -249,8 +282,12 @@ All optional; defaults live in `main.py`. See `.env.example`.
 | `SUPERVISOR` | off | `1` runs the supervisor experiment (`supervisor.py`); `SUPERVISOR_MODEL`, `SUPERVISOR_EFFORT`, `SUPERVISOR_TOOLS`, `SUPERVISOR_TIME` tune it (defaults `claude-sonnet-5-5`, `high`, 6, 300 s) |
 | `AGENT_MEMBER` | off | `1` makes the agentic forecaster an ensemble member, run before publishing and pooled with the others (`AGENT_MEMBER_SPEC`, default `agent/claude-sonnet-5-5@xhigh`; needs `ANTHROPIC_API_KEY`); on in the tournament runs, never in `--claude-only` runs |
 | `AGENT_MEMBER_SPEC` | `agent/claude-sonnet-5-5@xhigh` | which agent takes that seat: `agent/<model>@<effort>` on the Anthropic API, or `claudecode-agent/<model>@<effort>` on the Claude Code CLI (needs the CLI and its credential instead of `ANTHROPIC_API_KEY`; without them there is no agent member and the reserve covers the seat) |
+| `AGENT_MEMBER_SPEC_FALL` | none (the same as `AGENT_MEMBER_SPEC`) | another agent for the questions of the Fall tournament (project 33121) alone, written like `AGENT_MEMBER_SPEC`, e.g. `agent/claude-opus-5-5@xhigh`; the other questions (MiniBench) keep `AGENT_MEMBER_SPEC`. The tournament is read from each question's projects; when this agent cannot run, the Fall questions get `AGENT_MEMBER_SPEC` |
+| `AGENT_FALLBACK` | on | when the Anthropic API refuses the agent member for credit, the agent on the Claude Code CLI answers in its seat, and later questions of the process go to it directly; `0` leaves the API agent alone (the reserve covers it) |
+| `AGENT_FALLBACK_SPEC` | `claudecode-agent/<model>@<effort>` of the API agent | which Claude Code forecaster stands in for the agent: `claudecode-agent/...` or `claudecode/...` |
+| `AGENT_FALLBACK_TIME_LIMIT` | `420` | seconds the stand-in has for one question, the wait for a CLI slot included, before the reserve covers the seat; its CLI call is stopped 10 seconds earlier, and every call still ends before `RUN_DEADLINE_S` |
 | `CLAUDE_CODE_OAUTH_TOKEN` | none | GitHub Actions secret: the token of a Claude subscription (`claude setup-token`) for the `claudecode/` and `claudecode-agent/` forecasters; with it the workflow installs the Claude Code CLI |
-| `RUN_DEADLINE_S` | `1320` | seconds after the start of `main.py` by which every Claude Code call has ended (the workflow stops the main call of an iteration at 1500); `0` sets no deadline |
+| `RUN_DEADLINE_S` | `1320` | seconds after the start of `main.py` by which every Claude Code call has ended (the workflow stops the main call of an iteration at 1500); `0` sets no deadline; `--claude-only` runs use `720` (the workflow stops them at 900) |
 | `CC_MAX_PARALLEL` | `4` | Claude Code CLI processes running at once |
 | `CC_NOT_BEFORE` | none | ISO time (UTC without an offset) before which no Claude Code call is made, e.g. the reset of the subscription's weekly limit |
 | `CC_MEMBER_TIME_LIMIT` | `240` | seconds a Claude Code member (`ENSEMBLE_MODELS`) has for one question before its fallback model answers; its CLI call is stopped 10 seconds earlier; a value that is not a number of seconds below 86400 seats the fallback model instead |

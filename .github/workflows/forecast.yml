@@ -134,6 +134,21 @@ jobs:
           # standardization once instead of twice (empty: 2, the library's
           # path; see bot.py).
           NUMERIC_POOL_PASSES: ${{ vars.NUMERIC_POOL_PASSES }}
+          # Another agent for the Fall tournament's questions alone (empty:
+          # the same agent everywhere).
+          AGENT_MEMBER_SPEC_FALL: ${{ vars.AGENT_MEMBER_SPEC_FALL }}
+          # When the Anthropic API refuses the agent for credit, the agent on
+          # Claude Code takes its seat ("0" turns it off; empty spec: the
+          # same model and effort as claudecode-agent/; empty limit: 420).
+          AGENT_FALLBACK: ${{ vars.AGENT_FALLBACK }}
+          AGENT_FALLBACK_SPEC: ${{ vars.AGENT_FALLBACK_SPEC }}
+          AGENT_FALLBACK_TIME_LIMIT: ${{ vars.AGENT_FALLBACK_TIME_LIMIT }}
+          # The same for the Claude members of the Claude-only modes, which
+          # never call OpenRouter ("0" makes them fail as before).
+          CLAUDE_ONLY_FALLBACK: ${{ vars.CLAUDE_ONLY_FALLBACK }}
+          # Seconds the API agent has for a question (empty: 300; the Opus
+          # agent took up to 178 s in the 2026-11-29 dry run).
+          AGENT_TIME_LIMIT: ${{ vars.AGENT_TIME_LIMIT }}
           # Forecasters on the Claude Code CLI (cc_forecaster.py), named in
           # SHADOW_MODELS as claudecode/<model>@<effort> or
           # claudecode-agent/<model>@<effort> and recorded only. The token of
@@ -145,6 +160,9 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           RUN_DEADLINE_S: ${{ vars.RUN_DEADLINE_S }}
           CC_MAX_PARALLEL: ${{ vars.CC_MAX_PARALLEL }}
+          # Share of the subscription's weekly limit (0 to 1) above which no
+          # Claude Code call starts (empty: no ceiling; see cc_forecaster.py).
+          CC_MAX_UTILIZATION: ${{ vars.CC_MAX_UTILIZATION }}
           # An ISO time before which no Claude Code call is made.
           CC_NOT_BEFORE: ${{ vars.CC_NOT_BEFORE }}
           # Seconds a Claude Code member has for a question before its
