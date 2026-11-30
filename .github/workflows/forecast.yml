@@ -130,6 +130,10 @@ jobs:
           # names which one (empty: agent/claude-sonnet-5-5@xhigh).
           AGENT_MEMBER: ${{ vars.AGENT_MEMBER }}
           AGENT_MEMBER_SPEC: ${{ vars.AGENT_MEMBER_SPEC }}
+          # "1" runs the pooled numeric CDF through the library's
+          # standardization once instead of twice (empty: 2, the library's
+          # path; see bot.py).
+          NUMERIC_POOL_PASSES: ${{ vars.NUMERIC_POOL_PASSES }}
           # Forecasters on the Claude Code CLI (cc_forecaster.py), named in
           # SHADOW_MODELS as claudecode/<model>@<effort> or
           # claudecode-agent/<model>@<effort> and recorded only. The token of

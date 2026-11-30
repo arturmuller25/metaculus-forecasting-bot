@@ -264,6 +264,7 @@ All optional; defaults live in `main.py`. See `.env.example`.
 | `NUMERIC_CDF` | `pchip` | how percentiles become the numeric CDF: `pchip`, `pchip-body` or `linear` (the library's) |
 | `NUMERIC_WIDEN` | `1.15` | stretch of the percentiles from the median before building the CDF; `1` leaves them as given |
 | `NUMERIC_STEPS` | on | counts asked on a continuous axis ("How many people...", buckets narrower than one unit) get a CDF in steps at the integers (`numeric_cdf.is_count_question`); `0` turns it off |
+| `NUMERIC_POOL_PASSES` | `2` | passes of the library's standardization over the pooled CDF of a numeric or discrete question that two or more members answered: `2` is the library's path (once when the samples are aggregated, once at publishing); `1` keeps only the pass at publishing, as a single answer gets (`numeric_cdf.PooledDistribution`); on the 78 questions of the 2026-11-24 review, `1` scored +0.25 per question |
 | `OPENROUTER_FALLBACK_KEY` | none | an OpenRouter key of your own, used instead of `OPENROUTER_API_KEY` when that key has less than `FALLBACK_BELOW` dollars left |
 | `FALLBACK_BELOW` | `3` | remaining balance, in USD, below which the fallback key takes over |
 

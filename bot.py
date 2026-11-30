@@ -49,7 +49,7 @@ import supervisor as supervisor_module
 from calibration import apply_platt
 from market_baseline import baseline_for_question as market_baseline_of
 from market_baseline import block_for_question as market_block
-from numeric_cdf import SmoothDistribution, is_count_question
+from numeric_cdf import PooledDistribution, SmoothDistribution, is_count_question
 from resolution_fetch import fetch_resolution_sources
 
 logger = logging.getLogger(__name__)
@@ -394,6 +394,26 @@ class ForecasterBot(ForecastBot):
             self._cdf_method = "pchip"
         self._cdf_widen = _env_float("NUMERIC_WIDEN", 1.15)
         logger.info(f"Numeric CDF: {self._cdf_method}, widen {self._cdf_widen}")
+
+        # Passes of the library's standardization over the pooled numeric
+        # CDF. Each member's CDF comes out of SmoothDistribution already
+        # standardized; the library then standardizes the members' pointwise
+        # median twice, when ForecastBot aggregates the samples and again
+        # when the report is published, while a single answer meets only the
+        # second. Each pass mixes in about 1% of a uniform CDF again. On the
+        # 78 numeric and discrete questions of the 2026-11-24 review (35 live,
+        # 43 replayed), the pool of Sonnet 5.5 and the agent scored +0.25 per
+        # question with one pass instead of two (95% CI +0.18 to +0.32; 70
+        # better, 8 worse). NUMERIC_POOL_PASSES=1 keeps only the pass at
+        # publishing (numeric_cdf.PooledDistribution); 2, the default, is
+        # the library's path.
+        passes = (os.getenv("NUMERIC_POOL_PASSES") or "").strip() or "2"
+        if passes not in ("1", "2"):
+            logger.warning(f"Unknown NUMERIC_POOL_PASSES {passes!r}; using 2")
+            passes = "2"
+        self._numeric_pool_passes = int(passes)
+        if self._numeric_pool_passes != 2:
+            logger.info(f"Numeric pool: {self._numeric_pool_passes} standardization pass")
 
         # Models from different families answering the same question. An
         # empty list falls back to the single default model.
@@ -1361,6 +1381,10 @@ class ForecasterBot(ForecastBot):
         # The library's own rule for combining samples: the pointwise median of
         # the CDFs, which for two models is their average.
         combined = await super()._aggregate_predictions([p for _, p, _ in answers], question)
+        if self._numeric_pool_passes == 1:
+            # Handed on as it is by the library's aggregation of the samples,
+            # so only the pass at publishing standardizes it again.
+            combined = PooledDistribution.of(combined)
         combined, note = await self._blend_market_baseline(question, combined)
 
         def fmt(dist: NumericDistribution) -> str:

@@ -135,6 +135,36 @@ def minimum_step(heights: list[float], floor: float = 5.05e-05) -> list[float]:
     return ((1 - share) * h + share * line).tolist()
 
 
+class PooledDistribution(NumericDistribution):
+    """
+    A pooled CDF that get_cdf hands on as it is.
+
+    NumericReport.aggregate_predictions pools the members' CDFs into a
+    distribution whose declared percentiles are the pooled CDF itself, one
+    per grid point, and the library's get_cdf runs any distribution through
+    its standardization. A pool built that way meets it twice before it is
+    sent (ForecastBot's aggregation of the samples, then publishing), while
+    a single answer, already standardized by SmoothDistribution, meets it
+    once. Wrapped in this class, the pool meets only the pass at publishing
+    (NUMERIC_POOL_PASSES=1 in bot.py).
+    """
+
+    @classmethod
+    def of(cls, pooled: NumericDistribution) -> PooledDistribution:
+        return cls(**pooled.model_dump())
+
+    def get_cdf(self) -> list[Percentile]:
+        size = self.cdf_size or NumericDefaults.DEFAULT_CDF_SIZE
+        if len(self.declared_percentiles) != size:
+            raise ValueError(
+                f"A pooled CDF has one percentile per grid point: got {len(self.declared_percentiles)} for {size}"
+            )
+        # The validators already ran on these points when the distribution
+        # was built: rising by at least the library's floor at every step and
+        # no bucket above its cap.
+        return list(self.declared_percentiles)
+
+
 class SmoothDistribution(NumericDistribution):
     # "pchip" runs the cubic through the declared percentiles and the bound
     # anchors. With only P10 to P90 declared, its slope at an open bound can
