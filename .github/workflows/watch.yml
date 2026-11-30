@@ -1,0 +1,63 @@
+name: Watch
+
+# Questions of the seasonal tournament and MiniBench take forecasts for a few
+# hours only, and the coverage check at the end of each forecast run finds a
+# miss after the question has closed: on 2026-10-09 a hung run let question
+# 45954 close without a forecast. Every 30 minutes this lists the questions
+# open for over 40 minutes without a forecast of ours (watch.py). When there
+# is one it opens an alert issue (with ALERTS=1, like forecast.yml) and, if no
+# forecast run is in progress or queued, starts one with the production
+# inputs. A run in progress for over 330 minutes gets an alert, never a
+# cancel. Each check makes a few Metaculus API calls and no LLM call. While
+# forecast.yml is disabled by hand it does nothing; disable this workflow too
+# to stop the checks. Cron uses off-peak minutes, between those of
+# forecast.yml, which GitHub delays less.
+on:
+  schedule:
+    - cron: "22,52 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only print what the watch would do: no issue, no new run"
+        required: true
+        default: false
+        type: boolean
+
+# One check at a time, so two checks never start two forecast runs.
+concurrency:
+  group: watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write # to read the forecast runs and start one
+      issues: write # alerts.py opens an issue
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Watch the open questions
+        env:
+          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ALERTS: ${{ vars.ALERTS }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+          # Read by litellm, which forecasting_tools imports for the
+          # tournament ids: it skips downloading a price list the watch does
+          # not use.
+          LITELLM_LOCAL_MODEL_COST_MAP: "True"
+        run: |
+          ARGS="--minutes 40"
+          if [ "${DRY_RUN:-}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          uv run python watch.py $ARGS
