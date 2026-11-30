@@ -130,6 +130,18 @@ jobs:
           # names which one (empty: agent/claude-sonnet-5-5@xhigh).
           AGENT_MEMBER: ${{ vars.AGENT_MEMBER }}
           AGENT_MEMBER_SPEC: ${{ vars.AGENT_MEMBER_SPEC }}
+          # Another agent for the Fall tournament's questions alone (empty:
+          # the same agent everywhere).
+          AGENT_MEMBER_SPEC_FALL: ${{ vars.AGENT_MEMBER_SPEC_FALL }}
+          # When the Anthropic API refuses the agent for credit, the agent on
+          # Claude Code takes its seat ("0" turns it off; empty spec: the
+          # same model and effort as claudecode-agent/; empty limit: 420).
+          AGENT_FALLBACK: ${{ vars.AGENT_FALLBACK }}
+          AGENT_FALLBACK_SPEC: ${{ vars.AGENT_FALLBACK_SPEC }}
+          AGENT_FALLBACK_TIME_LIMIT: ${{ vars.AGENT_FALLBACK_TIME_LIMIT }}
+          # The same for the Claude members of the Claude-only modes, which
+          # never call OpenRouter ("0" makes them fail as before).
+          CLAUDE_ONLY_FALLBACK: ${{ vars.CLAUDE_ONLY_FALLBACK }}
           # Forecasters on the Claude Code CLI (cc_forecaster.py), named in
           # SHADOW_MODELS as claudecode/<model>@<effort> or
           # claudecode-agent/<model>@<effort> and recorded only. The token of

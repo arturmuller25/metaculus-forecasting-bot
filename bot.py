@@ -41,6 +41,7 @@ from forecasting_tools import (
     structure_output,
 )
 
+import anthropic_credit
 import claude_search
 import evidence_packet
 import gap_fill
@@ -112,7 +113,7 @@ def _serialize(prediction: Any) -> Any:
     return str(prediction)
 
 
-def _record(question: MetaculusQuestion, model: str, role: str, prediction: Any) -> None:
+def _record(question: MetaculusQuestion, model: str, role: str, prediction: Any, extra: dict | None = None) -> None:
     row = {
         "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "post_id": question.id_of_post,
@@ -123,12 +124,54 @@ def _record(question: MetaculusQuestion, model: str, role: str, prediction: Any)
         "role": role,
         "forecast": _serialize(prediction),
     }
+    if extra:
+        row.update(extra)
     try:
         os.makedirs(os.path.dirname(FORECAST_LOG), exist_ok=True)
         with open(FORECAST_LOG, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
     except OSError as exc:
         logger.warning(f"Could not write {FORECAST_LOG}: {exc}")
+
+
+# The names of the two agent forms, on the Anthropic API and on Claude Code.
+# Both are told to begin their answer with "Resolution source: <name and
+# URL> (opened: yes)" or "(opened: no, <reason>)" (agent_forecaster._SYSTEM,
+# cc_forecaster._SYSTEM_AGENT).
+_AGENT_NAMES = ("agent/", "claudecode-agent/")
+_OPENED = re.compile(r"\(\s*opened\s*:\s*(yes|no)\b", re.IGNORECASE)
+
+
+def _source_opened(text: str) -> bool | None:
+    """What the first line of an agent's answer says of the resolution source: True for "(opened: yes)", False for "(opened: no ...)", None otherwise."""
+    first = next((line for line in text.splitlines() if line.strip()), "")
+    m = _OPENED.search(first)
+    return None if m is None else m.group(1).lower() == "yes"
+
+
+def _agent_fields(name: str, role: str, text: str) -> dict | None:
+    """
+    The field only an agent member's record has: whether its answer says it
+    opened the resolution source (`source_opened`), so the forecasts made
+    with the source read can be scored apart.
+    """
+    if role != "member" or not name.startswith(_AGENT_NAMES):
+        return None
+    return {"source_opened": _source_opened(text)}
+
+
+_PROBABILITY_LINE = re.compile(
+    r"^[ \t>*_-]*Probability[ \t*_]*:[ \t*_]*(\d{1,3}(?:\.\d+)?)[ \t]*%", re.IGNORECASE | re.MULTILINE
+)
+
+
+def _read_probability(text: str) -> float | None:
+    """The last "Probability: ZZ%" line of a binary answer as a fraction, or None when there is none from 0 to 100."""
+    found = _PROBABILITY_LINE.findall(text)
+    if not found:
+        return None
+    value = float(found[-1])
+    return value / 100 if 0 <= value <= 100 else None
 
 
 def _align_options(parsed: PredictedOptionList, options: list[str]) -> PredictedOptionList | None:
@@ -612,7 +655,20 @@ class ForecasterBot(ForecastBot):
             async def primary() -> str:
                 r = self.get_llm("researcher")
                 if isinstance(r, GeneralLlm):
-                    return await r.invoke(prompt)
+                    # A researcher on the Anthropic API (the Claude-only
+                    # runs) is not asked again once the API refused this
+                    # process for credit (anthropic_credit.py): it could only
+                    # fail, after the library's retry, and the research keeps
+                    # its free sections. Other researchers are untouched.
+                    on_anthropic = str(r.model).startswith("anthropic/")
+                    if on_anthropic and anthropic_credit.latched() is not None:
+                        raise anthropic_credit.CreditExhausted(f"not asked again: {anthropic_credit.latched()}")
+                    try:
+                        return await r.invoke(prompt)
+                    except Exception as exc:
+                        if on_anthropic and anthropic_credit.refused(exc):
+                            anthropic_credit.latch(exc)
+                        raise
                 if not r or r in ("None", "no_research"):
                     return ""
                 return await self.get_llm("researcher", "llm").invoke(prompt)
@@ -731,9 +787,19 @@ class ForecasterBot(ForecastBot):
         models improved Brier from 0.162 to 0.153, while repeating one model
         did not help.
         """
-        # record_name keeps one name per forecaster across roles: the agent
-        # is "agent/<model>@<effort>" as a member and as a shadow.
-        members = [(getattr(llm, "record_name", llm.model), llm) for llm in self._ensemble]
+        members = []
+        for llm in self._ensemble:
+            # A seat whose forecaster depends on the question's tournament
+            # (main._SeatByTournament) names the one for this question; None
+            # leaves the seat empty here.
+            pick = getattr(llm, "for_question", None)
+            if pick is not None:
+                llm = pick(question)
+                if llm is None:
+                    continue
+            # record_name keeps one name per forecaster across roles: the agent
+            # is "agent/<model>@<effort>" as a member and as a shadow.
+            members.append((getattr(llm, "record_name", llm.model), llm))
         if not members:
             default = self.get_llm("default", "llm")
             members = [(default.model, default)]
@@ -757,7 +823,7 @@ class ForecasterBot(ForecastBot):
                 self.model_failures[f"{name} ({role})"] = self.model_failures.get(f"{name} ({role})", 0) + 1
                 return None
             if role != "reserve":
-                _record(question, name, role, prediction)
+                _record(question, name, role, prediction, _agent_fields(name, role, text))
             return name, prediction, text
 
         quick = [(name, llm) for name, llm in self._shadows if not getattr(llm, "deferred", False)]
@@ -1088,14 +1154,43 @@ class ForecasterBot(ForecastBot):
         logger.info(f"{question.page_url}: {summary}")
         return ReasonedPrediction(prediction_value=consensus, reasoning=f"{summary}\n\n{details}")
 
+    async def _structure(self, text: str, output_type: Any, **kwargs) -> Any:
+        """
+        structure_output with the parser model. A parser on the Anthropic API
+        (the Claude-only runs) that the API refuses for credit raises
+        CreditExhausted, which the callers answer by reading the answer with
+        code, and once this process was refused (anthropic_credit.py) it is
+        not asked at all: it could only fail, after the library's retries.
+        Any other parser behaves as structure_output does.
+        """
+        parser = self.get_llm("parser", "llm")
+        on_anthropic = str(getattr(parser, "model", "")).startswith("anthropic/")
+        if on_anthropic and anthropic_credit.latched() is not None:
+            raise anthropic_credit.CreditExhausted(f"parser not asked: {anthropic_credit.latched()}")
+        try:
+            return await structure_output(
+                text, output_type, model=parser,
+                num_validation_samples=self._structure_output_validation_samples, **kwargs,
+            )
+        except Exception as exc:
+            if on_anthropic and anthropic_credit.refused(exc):
+                anthropic_credit.latch(exc)
+                raise anthropic_credit.CreditExhausted(f"{type(exc).__name__}: {exc}") from exc
+            raise
+
     async def _parse_binary(self, reasoning: str) -> float:
-        parsed: BinaryPrediction = await structure_output(
-            reasoning,
-            BinaryPrediction,
-            model=self.get_llm("parser", "llm"),
-            num_validation_samples=self._structure_output_validation_samples,
-        )
-        value = parsed.prediction_in_decimal
+        try:
+            parsed: BinaryPrediction = await self._structure(reasoning, BinaryPrediction)
+        except anthropic_credit.CreditExhausted:
+            # The parser model cannot run without Anthropic credit (the
+            # Claude-only runs): the final "Probability: ZZ%" line the prompt
+            # asks for is read with code instead.
+            value = _read_probability(reasoning)
+            if value is None:
+                raise
+            logger.warning("The parser model cannot run without Anthropic credit; read the probability line with code")
+        else:
+            value = parsed.prediction_in_decimal
 
         # An exact 50% is almost never a reasoned conclusion; it usually means
         # the parser failed or the model refused to answer. It cannot be fixed
@@ -1169,12 +1264,8 @@ class ForecasterBot(ForecastBot):
         )
         async def parse(text: str) -> PredictedOptionList | None:
             try:
-                parsed: PredictedOptionList = await structure_output(
-                    text_to_structure=text,
-                    output_type=PredictedOptionList,
-                    model=self.get_llm("parser", "llm"),
-                    num_validation_samples=self._structure_output_validation_samples,
-                    additional_instructions=parsing_instructions,
+                parsed: PredictedOptionList = await self._structure(
+                    text, PredictedOptionList, additional_instructions=parsing_instructions,
                 )
                 aligned = _align_options(parsed, question.options)
             except Exception as exc:  # noqa: BLE001 - try the code reader below
@@ -1331,13 +1422,7 @@ class ForecasterBot(ForecastBot):
             # for a question in billions).
             percentiles = _parse_percentile_lines(text)
             if percentiles is None or not in_range(percentiles[len(percentiles) // 2].value):
-                percentiles = await structure_output(
-                    text,
-                    list[Percentile],
-                    model=self.get_llm("parser", "llm"),
-                    additional_instructions=parsing_instructions,
-                    num_validation_samples=self._structure_output_validation_samples,
-                )
+                percentiles = await self._structure(text, list[Percentile], additional_instructions=parsing_instructions)
             distribution = SmoothDistribution.build(
                 percentiles, question, method=self._cdf_method, widen=self._cdf_widen, integer=counts,
             )
