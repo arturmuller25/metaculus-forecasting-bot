@@ -4,7 +4,7 @@ name: Watch
 # hours only, and the coverage check at the end of each forecast run finds a
 # miss after the question has closed: on 2026-10-09 a hung run let question
 # 45954 close without a forecast. Every 30 minutes this lists the questions
-# open for over 40 minutes without a forecast of ours (watch.py). When there
+# open for over 60 minutes without a forecast of ours (watch.py). When there
 # is one it opens an alert issue (with ALERTS=1, like forecast.yml) and, if no
 # forecast run is in progress or queued, starts one with the production
 # inputs. A run in progress for over 330 minutes gets an alert, never a
@@ -58,6 +58,6 @@ jobs:
           # not use.
           LITELLM_LOCAL_MODEL_COST_MAP: "True"
         run: |
-          ARGS="--minutes 40"
+          ARGS="--minutes 60"
           if [ "${DRY_RUN:-}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
           uv run python watch.py $ARGS
