@@ -16,6 +16,12 @@ and the coverage check's output, and opens one issue per problem found:
 - the Claude Code CLI rejected its credential (a revoked or invalid token);
 - questions closed without a forecast (coverage_check.py).
 
+watch.py, run every 30 minutes by watch.yml, opens its issues through the same
+functions (watch_alerts, open_issues):
+
+- questions open for a while without a forecast, while they still take one;
+- a forecast run in progress for over 330 minutes while such questions wait.
+
 An issue that is already open for the same problem is left alone, so a problem
 that lasts for days sends one email, and closing the issue re-arms the alert.
 
@@ -167,6 +173,61 @@ def find_alerts(run: list[str], coverage: list[str], key_remaining: float | None
     return alerts
 
 
+def watch_alerts(
+    open_lines: list[str],
+    minutes: float,
+    action: str,
+    run: dict | None = None,
+    detail: str = "",
+    stuck_minutes: float = 330,
+) -> list[tuple[str, str]]:
+    """
+    (title, body) per problem watch.py found: `open_lines` are the questions
+    open for over `minutes` without a forecast (coverage_check.describe_gap),
+    `action` what watch.decide chose or what came of it, `run` the forecast
+    run it is about (url, minutes) and `detail` an error or a workflow state.
+    """
+    if not open_lines:
+        return []
+    url = (run or {}).get("url") or "see the Actions tab"
+    age = (run or {}).get("minutes")
+    age_text = "an unknown time" if age is None else f"{age:.0f} minutes"
+    done = {
+        "dispatched": "No forecast run was in progress or queued, so the watch started one (mode tournament, publish, "
+        "loop). It skips the questions already forecast and queues its own successor; check that it reaches these "
+        "questions before they close.",
+        "dispatch": "No forecast run is in progress or queued: the watch would start one (dry run).",
+        "dispatch_failed": f"No forecast run was in progress or queued, and the watch could not start one ({detail}). "
+        "Start forecast.yml by hand (mode tournament, publish, loop) before these questions close.",
+        "running": f"A forecast run is in progress ({url}; its job has run for {age_text}), so the watch started "
+        "nothing: its next iteration should forecast them. If they stay without a forecast, read that run's log for "
+        "these questions.",
+        "queued": f"A forecast run is queued ({url}) and starts when the current one ends, so the watch started nothing.",
+        "stuck": f"A forecast run has been in progress for {age_text} ({url}), past {stuck_minutes:g} minutes: it is probably "
+        "hung (see the alert about it). The watch never cancels a run.",
+        "unknown": "The watch could not read the forecast runs, so it started nothing. Look at the Actions tab.",
+        "inactive": f"The forecast workflow is {detail}, so the watch started nothing. Enable it in the Actions tab "
+        "(Forecast, then Enable workflow).",
+    }.get(action, f"Watch action: {action}.")
+    listing = "\n".join(f"- {line}" for line in open_lines[:20])
+    found = [(
+        "Questions open without a forecast",
+        f"The watch found {len(open_lines)} question(s) open for over {minutes:g} minutes without a forecast of ours:\n\n"
+        f"{listing}\n\n{done}\n\nClose this issue after checking the cause.",
+    )]
+    if action == "stuck":
+        found.append((
+            f"A forecast run is past {stuck_minutes:g} minutes",
+            f"The forecast run {url} has been in progress for {age_text} while questions wait for a forecast. The job's "
+            f"limit is 355 minutes and its loop starts no iteration after 280, so it is probably hung, like the run that "
+            "let question 45954 close without a forecast on 2026-10-09.\n\n"
+            "The watch does not cancel runs. To unblock the queue, cancel that run in the Actions tab: a queued run "
+            "then takes over (if none is queued, start forecast.yml with mode tournament, publish and loop). Otherwise "
+            "GitHub ends it at 355 minutes. Close this issue afterwards.",
+        ))
+    return found
+
+
 def key_left(key: str | None) -> float | None:
     """Dollars left on an OpenRouter key, or None when it has no limit or cannot be read."""
     if not key:
@@ -196,6 +257,36 @@ def open_titles() -> set[str] | None:
     return {issue["title"] for issue in json.loads(result.stdout or "[]")}
 
 
+def open_issues(alerts: list[tuple[str, str]], dry_run: bool = False) -> None:
+    """
+    Opens one issue per (title, body), assigned to the repository owner and
+    linked to this run, unless an open issue has the same title. Exits with 1
+    when the open issues cannot be listed. With dry_run it only prints them.
+    """
+    run_url = ""
+    if os.getenv("GITHUB_RUN_ID"):
+        run_url = f"{os.getenv('GITHUB_SERVER_URL', 'https://github.com')}/{os.getenv('GITHUB_REPOSITORY')}/actions/runs/{os.getenv('GITHUB_RUN_ID')}"
+    existing = set() if dry_run else open_titles()
+    owner = os.getenv("GITHUB_REPOSITORY_OWNER", "")
+    for title, body in alerts:
+        full = PREFIX + title
+        if run_url:
+            body += f"\n\nRun: {run_url}"
+        if dry_run:
+            print(f"--- would open: {full}\n{body}\n")
+            continue
+        if existing is None:
+            sys.exit(1)
+        if full in existing:
+            print(f"Already open: {full}")
+            continue
+        command = ["issue", "create", "--title", full, "--body", body]
+        if owner:
+            command += ["--assignee", owner]
+        result = gh(*command)
+        print(f"Opened: {full} {result.stdout.strip()}" if result.returncode == 0 else f"Could not open {full!r}: {result.stderr.strip()[:300]}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("run_output", help="file with the bot's console output")
@@ -210,28 +301,7 @@ def main() -> None:
     if not alerts:
         print("No alerts.")
         return
-    run_url = ""
-    if os.getenv("GITHUB_RUN_ID"):
-        run_url = f"{os.getenv('GITHUB_SERVER_URL', 'https://github.com')}/{os.getenv('GITHUB_REPOSITORY')}/actions/runs/{os.getenv('GITHUB_RUN_ID')}"
-    existing = set() if args.dry_run else open_titles()
-    owner = os.getenv("GITHUB_REPOSITORY_OWNER", "")
-    for title, body in alerts:
-        full = PREFIX + title
-        if run_url:
-            body += f"\n\nRun: {run_url}"
-        if args.dry_run:
-            print(f"--- would open: {full}\n{body}\n")
-            continue
-        if existing is None:
-            sys.exit(1)
-        if full in existing:
-            print(f"Already open: {full}")
-            continue
-        command = ["issue", "create", "--title", full, "--body", body]
-        if owner:
-            command += ["--assignee", owner]
-        result = gh(*command)
-        print(f"Opened: {full} {result.stdout.strip()}" if result.returncode == 0 else f"Could not open {full!r}: {result.stderr.strip()[:300]}")
+    open_issues(alerts, args.dry_run)
 
 
 if __name__ == "__main__":

@@ -294,7 +294,7 @@ All optional; defaults live in `main.py`. See `.env.example`.
 | `CC_HOLD_FILE` | `logs/cc_hold.json` on GitHub Actions, none elsewhere | file through which a usage limit, billing to usage credits or a rejected credential stops the Claude Code calls of the later iterations of the run |
 | `PANEL_SHARE` | `1` | share of questions, chosen by post id, that get the gap-fill and supervisor experiments |
 | `EXTRA_MODES` | none | GitHub Actions repository variable: modes run with `--claude-only` after each scheduled iteration, e.g. `market_pulse` |
-| `ALERTS` | off | GitHub Actions repository variable: `1` runs `alerts.py` at the end of each production run (it opens issues, which are public in a public repository) |
+| `ALERTS` | off | GitHub Actions repository variable: `1` runs `alerts.py` at the end of each production run and lets `watch.yml` open its alerts (they are issues, which are public in a public repository); without it the watch still starts a forecast run when one is missing |
 | `ALERT_KEY_BELOW` | `40` | GitHub Actions repository variable: `alerts.py` opens an issue when the OpenRouter key has less than this many dollars left |
 | `MAX_COST_PER_RUN` | `5.00` | cost cap per run in USD (web search cost is not tracked) |
 | `CALIBRATION_A`, `CALIBRATION_B` | `1.0`, `0.0` | Platt scaling coefficients |
@@ -318,6 +318,18 @@ repository variables. Manual runs from the Actions tab let you choose the mode
 and whether to publish. The optional secret `CLAUDE_CODE_OAUTH_TOKEN` adds one
 step, which installs the Claude Code CLI; the token goes to the step that runs
 the bot and to no other.
+
+`.github/workflows/watch.yml` runs `watch.py` every 30 minutes, while the
+questions still take forecasts: it lists the questions of the seasonal
+tournament and MiniBench open for over 40 minutes without a forecast of ours.
+When there is one it opens an issue (with `ALERTS=1`) and, if no forecast run
+is in progress or queued, starts one with the production inputs (mode
+`tournament`, publish, loop); a run in progress for over 330 minutes gets an
+alert, never a cancel. It reads the `METACULUS_TOKEN` secret, makes a few
+Metaculus API calls per check (one every 2 seconds at most, 5 pages per
+listing at most) and no LLM call, and does nothing while `forecast.yml` is
+disabled by hand. Manual runs can be dry runs, which only print what the
+watch would do.
 
 ## Measuring results
 
@@ -398,9 +410,12 @@ These spend API credits and publish nothing.
 | `seats_replay.py` | scores ensembles of different sizes and aggregation rules from recorded replay answers, without new calls |
 | `live_score.py` | scores the recorded forecasts of production (members, the reserve, shadows) against the published pool on resolved questions, without model or API calls |
 | `panel_score.py` | scores the offline panel experiments (the replayed agent, gap-fill, supervisor) against the pair |
-| `coverage_check.py` | lists recently closed questions the bot did not forecast (runs at the end of each Actions run) |
-| `alerts.py` | opens a GitHub issue, assigned to the repository owner, when a run hides a problem: Anthropic credit exhausted, OpenRouter key low, a mode failing on every question, the Claude subscription's usage limit reached, the Claude Code credential rejected, questions closed without a forecast |
+| `coverage_check.py` | lists recently closed questions the bot did not forecast (runs at the end of each Actions run); with `--open MINUTES`, the questions open now for longer than that without a forecast |
+| `watch.py` | the watch run by `watch.yml`: questions open without a forecast get an alert and, when no forecast run is in progress or queued, a new run |
+| `test_watch.py` | offline tests of the watch, with doubles of the Metaculus API and of `gh` |
+| `alerts.py` | opens a GitHub issue, assigned to the repository owner, when a run hides a problem: Anthropic credit exhausted, OpenRouter key low, a mode failing on every question, the Claude subscription's usage limit reached, the Claude Code credential rejected, questions closed without a forecast; and for the watch, questions open without a forecast and a forecast run past 330 minutes |
 | `.github/workflows/forecast.yml` | scheduled runs |
+| `.github/workflows/watch.yml` | the watch, every 30 minutes |
 
 ## License
 
