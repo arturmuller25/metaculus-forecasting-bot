@@ -158,10 +158,9 @@ def group_of(kind: str) -> str:
     return kind if kind in ("binary", "multiple_choice") else "numeric+discrete"
 
 
-def load_records() -> dict[int, dict[str, list[dict]]]:
-    """post -> run folder -> records, production runs only."""
+def load_records(root: str = os.path.join("logs", "artifacts")) -> dict[int, dict[str, list[dict]]]:
+    """post -> run folder -> records, production runs only (`root` holds one folder per run, as fetch_artifacts writes it)."""
     by_post: dict[int, dict[str, list[dict]]] = {}
-    root = os.path.join("logs", "artifacts")
     for path in glob.glob(os.path.join(root, "**", "forecasts.jsonl"), recursive=True):
         run = os.path.relpath(path, root).split(os.sep)[0]
         with open(path, encoding="utf-8") as fh:
@@ -179,8 +178,14 @@ def pick(runs: dict[str, list[dict]], published_at: float) -> tuple[dict[str, ob
     """
     The member records behind the published forecast (the latest per model in
     the window before it) and the shadow records of the same run. Returns
-    (members, shadows, note).
+    (members, shadows, note), each model with its recorded forecast.
     """
+    members, shadows, note = pick_records(runs, published_at)
+    return ({m: r["forecast"] for m, r in members.items()}, {m: r["forecast"] for m, r in shadows.items()}, note)
+
+
+def pick_records(runs: dict[str, list[dict]], published_at: float) -> tuple[dict[str, dict], dict[str, dict], str]:
+    """The records pick() takes, whole (shadow_board.py reads fields besides the forecast)."""
     best, best_t = None, None
     for run, rows in runs.items():
         times = [r["t"] for r in rows if r["role"] == "member" and published_at - BEFORE_S <= r["t"] <= published_at + AFTER_S]
@@ -198,7 +203,7 @@ def pick(runs: dict[str, list[dict]], published_at: float) -> tuple[dict[str, ob
         if r["role"] == "shadow" and r["t"] >= published_at - BEFORE_S:
             if r["model"] not in shadows or r["t"] > shadows[r["model"]]["t"]:
                 shadows[r["model"]] = r
-    return ({m: r["forecast"] for m, r in members.items()}, {m: r["forecast"] for m, r in shadows.items()}, best)
+    return members, shadows, best
 
 
 def load_round(folder: str) -> list[dict]:
@@ -227,25 +232,62 @@ def load_round(folder: str) -> list[dict]:
     return rows
 
 
-async def score_round(project: str, folder: str, records: dict[int, dict[str, list[dict]]]) -> list[dict]:
+async def pooled_values(forecasts: list, row: dict, question, integer: bool) -> list[float]:
+    """
+    The forecast production publishes from these member forecasts, as the
+    values Metaculus holds: binary pooled in log-odds ([No, Yes]), multiple
+    choice by the mean (in option order), numeric and discrete by
+    forecast_replay.published_cdf.
+    """
     import bot
     import forecast_replay as fr
-    from numeric_cdf import is_count_question
+
+    kind = row["type"]
+    if kind == "binary":
+        p = bot._logodds_mean([float(f) for f in forecasts])
+        return [1 - p, p]
+    if kind == "multiple_choice":
+        options = row["post_json"]["question"]["options"]
+        aligned = [fr.clamp_options(f, options) for f in forecasts]
+        mean = fr.clamp_options({o: sum(a[o] for a in aligned) / len(aligned) for o in options}, options)
+        return [mean[o] for o in options]
+    cdf = await fr.published_cdf([[tuple(p) for p in f] for f in forecasts], question, integer=integer)
+    return [float(x) for x in cdf]
+
+
+def log_score(values: list[float], row: dict, question) -> float:
+    """
+    Log score of a forecast given as published values: 100 ln p of the
+    outcome on binary and multiple choice questions, 50 ln of the mass in the
+    outcome's bucket on numeric and discrete ones (Metaculus's bucket rule,
+    numeric_replay.bucket_of).
+    """
     from numeric_replay import bucket_of, pmf_at
 
-    async def pooled(forecasts: list, row: dict, question, integer: bool):
-        """(log score, the pooled forecast as published values)."""
-        kind, outcome = row["type"], row["outcome"]
-        if kind == "binary":
-            p = bot._logodds_mean([float(f) for f in forecasts])
-            return 100 * math.log(p if outcome == 1 else 1 - p), [1 - p, p]
-        if kind == "multiple_choice":
-            options = row["post_json"]["question"]["options"]
-            aligned = [fr.clamp_options(f, options) for f in forecasts]
-            mean = fr.clamp_options({o: sum(a[o] for a in aligned) / len(aligned) for o in options}, options)
-            return 100 * math.log(mean[outcome]), [mean[o] for o in options]
-        cdf = await fr.published_cdf([[tuple(p) for p in f] for f in forecasts], question, integer=integer)
-        return 50 * math.log(pmf_at(cdf, bucket_of(question, outcome, len(cdf)))), [float(x) for x in cdf]
+    kind, outcome = row["type"], row["outcome"]
+    if kind == "binary":
+        return 100 * math.log(values[1] if outcome == 1 else values[0])
+    if kind == "multiple_choice":
+        return 100 * math.log(values[row["post_json"]["question"]["options"].index(outcome)])
+    cdf = np.asarray(values, dtype=float)
+    return 50 * math.log(pmf_at(cdf, bucket_of(question, outcome, len(cdf))))
+
+
+async def pooled(forecasts: list, row: dict, question, integer: bool) -> tuple[float, list[float]]:
+    """(log score, the pooled forecast as published values)."""
+    values = await pooled_values(forecasts, row, question, integer)
+    return log_score(values, row, question), values
+
+
+def counts_in_steps(kind: str, question) -> bool:
+    """Whether production gives this question a CDF in steps at the integers (bot.py, NUMERIC_STEPS)."""
+    from numeric_cdf import is_count_question
+
+    return kind == "numeric" and os.getenv("NUMERIC_STEPS", "1").strip() != "0" and is_count_question(question)
+
+
+async def score_round(project: str, folder: str, records: dict[int, dict[str, list[dict]]]) -> list[dict]:
+    import forecast_replay as fr
 
     out = []
     for row in load_round(folder):
@@ -261,7 +303,7 @@ async def score_round(project: str, folder: str, records: dict[int, dict[str, li
             out.append(item)
             continue
         question = fr.question_object(row)
-        integer = kind == "numeric" and os.getenv("NUMERIC_STEPS", "1").strip() != "0" and is_count_question(question)
+        integer = counts_in_steps(kind, question)
         try:
             base, values = await pooled(list(members.values()), row, question, integer)
         except Exception as exc:  # noqa: BLE001 - one unreadable record must not sink the round

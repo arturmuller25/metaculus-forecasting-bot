@@ -56,6 +56,7 @@ from forecasting_tools import (
     BinaryQuestion,
     DataOrganizer,
     MultipleChoiceQuestion,
+    NumericDistribution,
     NumericQuestion,
     NumericReport,
     Percentile,
@@ -962,20 +963,50 @@ def clamp_options(probs: dict[str, float], options: list[str]) -> dict[str, floa
         return {o: v / s for o, v in clamped.items()}
 
 
-async def published_cdf(members: list[list[tuple[float, float]]], question, integer: bool = False) -> np.ndarray:
+async def published_cdf(
+    members: list[list[tuple[float, float]]],
+    question,
+    integer: bool = False,
+    widen: float = 1.15,
+    one_pass: bool = False,
+    weights: list[float] | None = None,
+) -> np.ndarray:
     """
     The CDF the bot publishes from these members' percentiles: PCHIP, widened
     1.15, then aggregated as in production. integer=True adds the steps at the
     integers that production uses on count questions (numeric_cdf.is_count_question);
     off by default so past results stay comparable.
+
+    The other arguments build the shadow board's variants (variants.py); their
+    defaults are production. `widen` is the stretch of NUMERIC_WIDEN.
+    `one_pass` publishes the members' pooled CDF after one pass through the
+    library's standardization instead of two: with more than one member,
+    production pools them (one pass) and the library's final aggregation
+    passes the pool once more; a single member already gets one pass only.
+    `weights` pools by the weighted pointwise mean of the members' CDFs in
+    place of the library's pointwise median (with two members and equal
+    weights both are the plain mean, and then the library's own rule runs).
     """
     dists = [
         SmoothDistribution.build(
-            [Percentile(percentile=p, value=v) for p, v in pts], question, method="pchip", widen=1.15, integer=integer
+            [Percentile(percentile=p, value=v) for p, v in pts], question, method="pchip", widen=widen, integer=integer
         )
         for pts in members
     ]
-    combined = await NumericReport.aggregate_predictions(dists, question) if len(dists) > 1 else dists[0]
+    if weights is not None and len(dists) > 1 and len(set(weights)) > 1:
+        cdfs = [d.get_cdf() for d in dists]
+        x_axis = [p.value for p in cdfs[0]]
+        if any([p.value for p in c] != x_axis for c in cdfs):
+            raise ValueError("X axis between cdfs is not the same")
+        heights = np.average(np.array([[p.percentile for p in c] for c in cdfs]), axis=0, weights=weights)
+        # The library's aggregation with the weighted mean in place of its median.
+        combined = NumericDistribution.from_question(
+            [Percentile(value=x, percentile=float(h)) for x, h in zip(x_axis, heights)], question
+        )
+    else:
+        combined = await NumericReport.aggregate_predictions(dists, question) if len(dists) > 1 else dists[0]
+    if one_pass and len(dists) > 1:
+        return np.array([p.percentile for p in combined.get_cdf()])
     top = await NumericReport.aggregate_predictions([combined], question)
     return np.array([p.percentile for p in top.get_cdf()])
 
