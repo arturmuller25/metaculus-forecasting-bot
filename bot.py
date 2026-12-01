@@ -1509,10 +1509,19 @@ class ForecasterBot(ForecastBot):
         if baseline is None:
             return forecast, ""
         weight = min(1.0, weight)
-        base = SmoothDistribution.build(
-            [Percentile(percentile=p / 100, value=v) for p, v in baseline.percentiles.items()],
-            question, method=self._cdf_method, widen=1.0,
-        )
+        try:
+            base = SmoothDistribution.build(
+                [Percentile(percentile=p / 100, value=v) for p, v in baseline.percentiles.items()],
+                question, method=self._cdf_method, widen=1.0,
+            )
+        except Exception as exc:  # noqa: BLE001 - the members' forecast stands
+            # The library refuses a baseline far outside the question's bounds.
+            # On 2026-11-30 a -14% and +31% day pair in the NVDA series blew up
+            # the volatility of the return gap and both Nvidia questions failed
+            # on every run until this caught it.
+            logger.warning(f"Market baseline not usable for {question.page_url}: {type(exc).__name__}: "
+                           f"{str(exc)[:200]}")
+            return forecast, ""
         grid = base.get_cdf()
         xs = np.array([p.value for p in grid])
         mixed = (1 - weight) * np.array([p.percentile for p in forecast.get_cdf()]) + weight * np.array(
