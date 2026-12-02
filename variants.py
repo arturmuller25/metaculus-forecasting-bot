@@ -19,6 +19,12 @@ the shadow board (shadow_board.py) scores all of them on every resolved one.
   agent_weight_2       B1: the agent member counts twice against once for each other member
   binary_conditional   P5: the agent alone on a binary question when its answer says it opened
                        the resolution source and it sits on the same side of 50% as Sonnet
+  narrow_market_0.69   S1: price questions on crypto, commodities, FX, bonds and retail prices
+                       (not stocks or indices) widened 0.69 instead of 1.15
+  volatility_width     the close of one stock, ETF or stock index: our median with a lognormal
+                       width from the EWMA volatility known the day before the forecast
+  extremize_by_content S2: the binary pool pushed out by content (events 1.5, numeric
+                       thresholds 1.7, sports 0.7)
 
 The math is production's own: live_score.pooled_values (the pool as
 published), forecast_replay.published_cdf (the numeric CDF, with the knobs
@@ -34,6 +40,7 @@ Unavailable with the reason; the board counts those apart.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Mapping
 
@@ -236,6 +243,157 @@ async def binary_conditional(case: Case) -> list[float]:
     return await today(case)
 
 
+# ---------------------------------------------------------------------------
+# Shadows of 2026-12-02 (data/resultados_2026-12-02): none passed its rule, so
+# they are judged only on questions published from 2026-12-03 on.
+# ---------------------------------------------------------------------------
+
+# S1 (condicionais/RESULTADO.md): price questions on assets other than stocks,
+# ETFs and stock indices, classified by title.
+_ASSET = re.compile(
+    r"\b(bitcoin|BTC|zcash|ZEC|ethereum|ETH|solana|crypto|fear (&|and) greed|futures|brent|WTI|wheat|corn|"
+    r"soybeans?|gold|silver|copper|natural gas|USD/[A-Z]{3}|[A-Z]{3}/[A-Z]{3}|exchange rate|reference rate|"
+    r"d[oó]lar|riesgo pa[ií]s|country risk|bond|treasury yield|gasoline|gas price|spark spread|eggs?|"
+    r"freight rate|outperform|underperform)\b", re.I)
+_LEVEL = re.compile(r"\b(price|close|closing|settle|settlement|rate|level|value|index|be on|at the close|inflow)\b", re.I)
+_NOT_LEVEL = re.compile(r"\b(how many|report as|weekly|inventor|supply|demand|CPI|inflation)\b", re.I)
+_DIRECT = re.compile(r"\b(outperform|underperform|spark spread)\b", re.I)
+
+
+def is_market_other(title: str) -> bool:
+    """A price of an asset that is not a stock, an ETF or a stock index."""
+    return bool(_DIRECT.search(title) or (_ASSET.search(title) and _LEVEL.search(title) and not _NOT_LEVEL.search(title)))
+
+
+async def narrow_market(case: Case) -> list[float]:
+    import forecast_replay as fr
+
+    if not is_market_other(case.row.get("title", "")):
+        return await today(case)
+    cdf = await fr.published_cdf(_points(case.members.values()), case.question, integer=case.integer, widen=0.69)
+    return [float(x) for x in cdf]
+
+
+# S2 (condicionais/RESULTADO.md, H3a): binary boldness by content.
+_SPORT = re.compile(r"\b(beat|World Series|semi-final|penalty shootout|MVP|passing yards|Nations League|"
+                    r"Rugby League|IIHF|weigh-off|Thursday Night Football|Red Wings|Lions)\b", re.I)
+_THRESHOLD = re.compile(r"\b(exceed|above|below|at least|more than|or higher|or more|under|fewer|greater than|"
+                        r"weaker than|record closing high|new low|reach \$|account for more)\b", re.I)
+_YEARS_AND_DATES = re.compile(r"\b(19|20)\d\d\b|\b\d{1,2}([" + chr(0x2013) + r"-]\d{1,2})?,? 20\d\d")
+CONTENT_K = {"sport": 0.7, "threshold": 1.7, "event": 1.5}
+
+
+def binary_content(title: str) -> str:
+    if _SPORT.search(title) and "Trump" not in title:
+        return "sport"
+    if _THRESHOLD.search(title) and re.search(r"\d", _YEARS_AND_DATES.sub("", title)):
+        return "threshold"
+    return "event"
+
+
+async def extremize_by_content(case: Case) -> list[float]:
+    from calibration import apply_platt
+
+    _, p = await today(case)
+    q = apply_platt(p, CONTENT_K[binary_content(case.row.get("title", ""))], 0.0)
+    return [1 - q, q]
+
+
+# Volatility width (r5_autopsia/VERIFICACAO_volatilidade.md): on the close of
+# one stock, ETF or stock index, our median with the width of the EWMA daily
+# volatility known the day before the forecast, lognormal, no widening.
+_INDICES = {
+    "ibovespa": "^BVSP", "nasdaq composite": "^IXIC", "nasdaq-100": "^NDX", "nasdaq 100": "^NDX",
+    "s&p 500": "^GSPC", "dow jones": "^DJI", "kospi": "^KS11", "bist 100": "XU100.IS", "nikkei": "^N225",
+    "hang seng": "^HSI", "ftse 100": "^FTSE", "dax": "^GDAXI", "cac 40": "^FCHI", "euro stoxx 50": "^STOXX50E",
+}
+_STOCK_CLOSE = re.compile(r"\b(clos(e|ing)|share price|stock price)\b", re.I)
+_TICKER = re.compile(r"\(([A-Z][A-Z0-9.]{0,9})\)")
+_MONTH = r"(January|February|March|April|May|June|July|August|September|October|November|December)"
+_DATE_DMY = re.compile(r"\b(\d{1,2}) " + _MONTH + r",? (20\d\d)\b")
+_DATE_MDY = re.compile(r"\b" + _MONTH + r" (\d{1,2}),? (20\d\d)\b")
+MIN_CLOSES = 60
+
+
+def stock_symbol(title: str) -> str | None:
+    """The Yahoo symbol of the one stock, ETF or index whose close the question asks, or None."""
+    if not _STOCK_CLOSE.search(title) or is_market_other(title) or _NOT_LEVEL.search(title):
+        return None
+    low = title.lower()
+    found = [sym for name, sym in _INDICES.items() if name in low]
+    tickers = _TICKER.findall(title)
+    if len(found) + len(tickers) != 1:
+        return None  # none, or a comparison of two
+    if found:
+        return found[0]
+    t = tickers[0]
+    return t + ".SA" if re.fullmatch(r"[A-Z]{4}\d{1,2}", t) else t  # B3 tickers trade on Yahoo with .SA
+
+
+def target_day(case: Case):
+    from datetime import date, datetime
+
+    title = case.row.get("title", "")
+    months = {m: i for i, m in enumerate(_MONTH[1:-1].split("|"), start=1)}
+    days = [date(int(y), months[m], int(d)) for d, m, y in _DATE_DMY.findall(title)]
+    days += [date(int(y), months[m], int(d)) for m, d, y in _DATE_MDY.findall(title)]
+    if days:
+        return max(days)
+    when = (case.row["post_json"].get("question") or {}).get("scheduled_resolve_time")
+    if not when:
+        raise Unavailable("no target date")
+    return datetime.fromisoformat(when.replace("Z", "+00:00")).date()
+
+
+def _median_of(cdf: list[float], question) -> float:
+    import numpy as np
+    from types import SimpleNamespace
+
+    from forecasting_tools import NumericDistribution
+
+    arr = np.asarray(cdf, dtype=float)
+    i = int(np.searchsorted(arr, 0.5))
+    if i == 0 or i >= len(arr):
+        raise Unavailable("median outside the range")
+    loc = (i - 1 + (0.5 - arr[i - 1]) / (arr[i] - arr[i - 1])) / (len(arr) - 1)
+    axis = SimpleNamespace(lower_bound=question.lower_bound, upper_bound=question.upper_bound,
+                           zero_point=question.zero_point)
+    return float(NumericDistribution._cdf_location_to_nominal_location(axis, loc))
+
+
+async def volatility_width(case: Case) -> list[float]:
+    import math
+    from datetime import datetime, timedelta, timezone
+    from statistics import NormalDist
+
+    import numpy as np
+
+    import forecast_replay as fr
+    import market_baseline as mb
+
+    symbol = stock_symbol(case.row.get("title", ""))
+    if symbol is None:
+        return await today(case)
+    as_of = datetime.fromtimestamp(case.row["published_at"], timezone.utc).date() - timedelta(days=1)
+    try:
+        bars = mb._upto(mb.yahoo_bars(symbol), as_of)
+    except Exception as exc:  # noqa: BLE001 - a symbol Yahoo does not know
+        raise Unavailable(f"no Yahoo series for {symbol} ({type(exc).__name__})") from exc
+    closes = [b.close for b in bars if b.close > 0]
+    if len(closes) < MIN_CLOSES:
+        raise Unavailable(f"{symbol}: {len(closes)} closes before the forecast")
+    moves = [math.log(b / a) for a, b in zip(closes, closes[1:])]
+    sigma = float(mb._ewma_vol(np.array(moves))[-1])
+    h = mb._trading_days(as_of, target_day(case))  # weekdays; exchange holidays ignored
+    if h < 1:
+        raise Unavailable("target day not after the forecast")
+    m = _median_of(await today(case), case.question)
+    z = NormalDist()
+    pts = [(p / 100, m * math.exp(z.inv_cdf(p / 100) * sigma * math.sqrt(h))) for p in mb.PERCENTILES]
+    cdf = await fr.published_cdf([pts], case.question, integer=case.integer, widen=1.0)
+    return [float(x) for x in cdf]
+
+
 TODAY = Variant("today", "titular", "free", 0.0, GROUPS_ALL, SELECTION_END, today,
                 "the pool as production publishes it")
 
@@ -267,5 +425,11 @@ VARIANTS = (
     # score of a binary forecast from 21/11 on, when the agent became a member.
     Variant("binary_conditional", BOLDNESS, "free", 1.0, BINARY, "2026-11-21", binary_conditional,
             "P5: the agent alone when it opened the source and agrees on the side"),
+    Variant("narrow_market_0.69", WIDTH, "free", 0.5, NUMERIC, "2026-12-03", narrow_market,
+            "crypto, commodity, FX, bond and retail-price questions (not stocks or indices) widened 0.69, not 1.15"),
+    Variant("volatility_width", WIDTH, "free", 0.5, NUMERIC, "2026-12-03", volatility_width,
+            "the close of one stock, ETF or index: our median, lognormal width from the EWMA volatility of the eve"),
+    Variant("extremize_by_content", BOLDNESS, "free", 0.5, BINARY, "2026-12-03", extremize_by_content,
+            "binary pool times 1.5 in log-odds (1.7 on numeric thresholds, 0.7 on sports)"),
 )
 BY_NAME = {v.name: v for v in VARIANTS}
