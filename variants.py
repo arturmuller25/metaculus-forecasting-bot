@@ -46,6 +46,8 @@ agent alone where it was published alone.
                        the published one (narrow core, guarded tails)
   shrink_0.85          the binary forecast pulled toward 50% by 0.85 in log-odds (GJP, G4)
   clip_0.05            the binary forecast kept between 5% and 95% (GJP, G5)
+  open_tail_2pct       at least 2% of the mass beyond each open bound (nostreambot)
+  stretch_1.5_cap10    the binary forecast times 1.5 in log-odds, not past 10% or 90% (Pirohuni)
 
 The math is production's own: live_score.pooled_values (the pool as
 published), forecast_replay.published_cdf (the numeric CDF, with the knobs
@@ -604,6 +606,60 @@ def clipped(edge: float) -> Callable[[Case], Awaitable[list[float]]]:
     return build
 
 
+# ---------------------------------------------------------------------------
+# Shadows of 2026-12-03 from open-source bots
+# (data/acervo_outras/codigo_aberto/INSPIRACAO.md, ideas 7 and 9): judged on
+# questions published from 2026-12-04 on.
+# ---------------------------------------------------------------------------
+
+
+def open_tail_floor(cdf: list[float], m: float, open_lower: bool, open_upper: bool) -> list[float]:
+    """
+    At least m of the mass beyond each open bound, the inner buckets scaled
+    down to make room; closed bounds and tails already at m or more are kept.
+    nostreambot measured +33 points over 334 questions with m = 0.02.
+    """
+    import numpy as np
+
+    pm = _pmf(np.asarray(cdf, float))
+    if open_lower:
+        pm[0] = max(pm[0], m)
+    if open_upper:
+        pm[-1] = max(pm[-1], m)
+    inner = pm[1:-1].sum()
+    if inner > 0:
+        pm[1:-1] *= (1.0 - pm[0] - pm[-1]) / inner
+    return [float(x) for x in np.cumsum(pm)[:-1]]
+
+
+def open_tail(m: float) -> Callable[[Case], Awaitable[list[float]]]:
+    async def build(case: Case) -> list[float]:
+        q = case.question
+        return open_tail_floor(await today(case), m, getattr(q, "open_lower_bound", True),
+                               getattr(q, "open_upper_bound", True))
+
+    return build
+
+
+def stretched_capped(k: float, cap: float) -> Callable[[Case], Awaitable[list[float]]]:
+    """
+    The binary forecast times k in log-odds, the stretch never carrying it past
+    cap or 1 - cap (a forecast already beyond stays where it was). Pirohuni's
+    Fall bot: k 1.5 and cap 0.10 gained +2.9 per question over 82 binaries,
+    measured in sample; our calibration slope of 1.30 says we are timid.
+    """
+
+    async def build(case: Case) -> list[float]:
+        from calibration import apply_platt
+
+        _, p = await today(case)
+        q = apply_platt(p, k, 0.0)
+        q = min(max(q, min(p, cap)), max(p, 1 - cap))
+        return [1 - q, q]
+
+    return build
+
+
 TODAY = Variant("today", "titular", "free", 0.0, GROUPS_ALL, SELECTION_END, today,
                 "the pool as production publishes it")
 
@@ -660,5 +716,9 @@ VARIANTS = (
             "the binary forecast times 0.85 in log-odds (toward 50%)"),
     Variant("clip_0.05", BOLDNESS, "free", 0.5, BINARY, "2026-12-04", clipped(0.05),
             "the binary forecast kept between 5% and 95%"),
+    Variant("open_tail_2pct", WIDTH, "free", 0.5, NUMERIC, "2026-12-04", open_tail(0.02),
+            "at least 2% of the mass beyond each open bound (nostreambot)"),
+    Variant("stretch_1.5_cap10", BOLDNESS, "free", 0.5, BINARY, "2026-12-04", stretched_capped(1.5, 0.10),
+            "the binary forecast times 1.5 in log-odds, not stretched past 10% or 90% (Pirohuni)"),
 )
 BY_NAME = {v.name: v for v in VARIANTS}

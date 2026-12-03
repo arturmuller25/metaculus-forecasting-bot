@@ -372,6 +372,27 @@ def test_shadows_of_1203_audit_and_gjp():
     assert vs.BY_NAME["shrink_0.85"].mechanism == vs.BY_NAME["clip_0.05"].mechanism == vs.BOLDNESS
 
 
+def test_shadows_of_1203_open_source():
+    s = vs.BY_NAME["stretch_1.5_cap10"]
+    c = case_of(post(44, "binary", "yes", "2026-12-04", T0), {AGENT: 0.7})
+    q = run(s.build(c))[1]
+    assert abs(logit(q) - 1.5 * logit(0.7)) < 1e-9
+    c = case_of(post(45, "binary", "yes", "2026-12-04", T0), {AGENT: 0.88})
+    assert abs(run(s.build(c))[1] - 0.90) < 1e-12  # stretched, but not past 90%
+    c = case_of(post(46, "binary", "no", "2026-12-04", T0), {AGENT: 0.04})
+    assert abs(run(s.build(c))[1] - run(vs.today(c))[1]) < 1e-12  # already beyond: unchanged
+    tail = vs.BY_NAME["open_tail_2pct"]
+    for n, closed in ((47, False), (48, True)):
+        c = case_of(post(n, "numeric", "42.0", "2026-12-04", T0, closed=closed), {AGENT: percentiles(42, 6)})
+        today, floored = run(vs.today(c)), run(tail.build(c))
+        if closed:
+            assert np.allclose(floored, today)
+        else:
+            assert floored[0] >= 0.02 - 1e-12 and 1 - floored[-1] >= 0.02 - 1e-12
+            assert all(b > a for a, b in zip(floored, floored[1:]))
+    assert tail.mechanism == vs.WIDTH and s.mechanism == vs.BOLDNESS
+
+
 def test_mechanisms_follow_the_ledger():
     """livro_caixa.md, 4.4: who answers is binary boldness on binaries and numeric width on numeric questions."""
     by = vs.BY_NAME
