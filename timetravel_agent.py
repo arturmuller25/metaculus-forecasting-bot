@@ -26,7 +26,8 @@ time (the moment the bot forecast the question):
   cannot be read. Google News links are first turned into the publisher's
   URL (two requests to news.google.com, the method its own pages use).
 - price_history: daily closes from Yahoo Finance or FRED, up to the day
-  before the as-of date (market_baseline.py's readers).
+  before the as-of date (market_baseline.py's readers); FRED observations
+  probably not yet released at the as-of date are left out (released_by).
 - code_execution (Anthropic server tool, no internet), to compute on data.
 
 GDELT's article search was tried first and dropped: it answered "limit
@@ -329,10 +330,64 @@ def wayback_fetch(url: str, as_of: datetime, words: list[str]) -> str:
     return f"Archived copy of {original} captured {when}:\n{text[:MAX_PAGE_TEXT]}"
 
 
-def price_history(symbol: str, source: str, days: int, as_of: datetime) -> str:
-    """Daily closes before the as-of date, with the recent daily volatility."""
+def _months_later(day, months: int):
+    m = day.month - 1 + months
+    return day.replace(year=day.year + m // 12, month=m % 12 + 1, day=1)
+
+
+def released_by(bars: list, as_of: datetime) -> list:
+    """
+    FRED observations already published at the as-of date (release_lag).
+
+    FRED dates an observation by its reference period, not by its release:
+    September's value of a monthly index is dated 2026-09-01 but came out on
+    October 29, so without this a replay as of October 20 saw it (audit of
+    2026-12-03, DESCARTES.md par. 5). ALFRED's vintages (realtime_start) give
+    the true release dates, but only through the FRED API, which needs a key
+    the bot does not have, and the market cache (MARKET_CACHE_DIR) keeps only
+    dates and values. So a conservative lag by frequency, read from the
+    median spacing of the last observations:
+    - daily (under 5 days): unchanged, price_history already stops the day
+      before the as-of date;
+    - weekly (5 to 19 days): shown two periods after its date (jobless claims
+      for a week ending on Saturday come out the next Thursday);
+    - monthly, quarterly, half-yearly, yearly: shown from the first day of the
+      second month after the period ends, that is, taken as released by the
+      end of the month that follows the period (CPI, jobs, PCE and the GDP
+      advance estimate all are).
+    It can hide a value already out (September CPI on October 20) and still
+    lets through the few monthly series released later than that (JOLTS and
+    Case-Shiller, about two months after); the leak it closes is the common
+    one.
+    """
+    day = as_utc(as_of).date()
+    if len(bars) < 3:
+        return bars
+    gaps = sorted((b.day - a.day).days for a, b in zip(bars[-13:], bars[-12:]))
+    period = gaps[len(gaps) // 2]
+    if period < 5:
+        return bars
+    if period < 20:
+        return [b for b in bars if b.day + timedelta(days=2 * period) <= day]
+    months = 1 if period < 60 else 3 if period < 120 else 6 if period < 250 else 12
+    return [b for b in bars if _months_later(b.day, months + 1) <= day]
+
+
+def price_history(symbol: str, source: str, days: int, as_of: datetime, release_lag: bool = True) -> str:
+    """
+    Daily closes before the as-of date, with the recent daily volatility.
+    With release_lag (the default, on in every replay), FRED observations not
+    yet published at the as-of date are left out (released_by).
+    """
     bars = market_baseline.yahoo_bars(symbol, 3) if source == "yahoo" else market_baseline.fred_series(symbol)
     bars = [b for b in bars if b.day < as_utc(as_of).date()]
+    lag_note = ""
+    if release_lag and source == "fred":
+        kept = released_by(bars, as_of)
+        if len(kept) < len(bars):
+            lag_note = ("\nNote: observations are dated by their reference period; those probably not yet "
+                        f"released by {as_utc(as_of):%Y-%m-%d} are left out, so the latest release may be missing.")
+        bars = kept
     if not bars:
         return f"No data for {symbol} ({source}) before {as_utc(as_of):%Y-%m-%d}."
     tail = bars[-max(5, min(400, int(days or 60))):]
@@ -347,7 +402,7 @@ def price_history(symbol: str, source: str, days: int, as_of: datetime) -> str:
     lines = [f"{symbol} ({source}), {len(tail)} closes up to {tail[-1].day.isoformat()}; {unit}: {vol:.4g}",
              "date,close,high"]
     lines += [f"{b.day.isoformat()},{b.close:.6g},{b.high:.6g}" for b in tail]
-    return "\n".join(lines)
+    return "\n".join(lines) + lag_note
 
 
 _TT_TOOLS = (
@@ -398,12 +453,15 @@ class TimeTravelAgent(AgentForecaster):
         system: str = SYSTEM,
         role: str = "timetravel",
         answer_block: bool = True,
+        release_lag: bool = True,
     ) -> None:
         super().__init__(model=model, effort=effort, max_tool_uses=max_searches + max_fetches,
                          time_limit_s=time_limit_s, system=system, role=role, answer_block=answer_block)
         self.as_of = as_of
         self.search_cap, self.fetch_cap = max_searches, max_fetches
         self.max_client_rounds = 24
+        # On by default: a replay must not see a FRED value before its release.
+        self.release_lag = release_lag
 
     def _tools(self) -> list[dict]:
         news = [_ASKNEWS_TOOL] if os.getenv("TIMETRAVEL_ASKNEWS", "").strip() == "1" else []
@@ -453,7 +511,7 @@ class TimeTravelAgent(AgentForecaster):
             elif name == "price_history":
                 result["content"] = await asyncio.to_thread(
                     price_history, str(args.get("symbol", "")), str(args.get("source", "yahoo")),
-                    int(args.get("days") or 60), as_of)
+                    int(args.get("days") or 60), as_of, self.release_lag)
             else:
                 raise RuntimeError(f"unknown tool {name!r}")
         except Exception as exc:  # noqa: BLE001 - the model reads the error and moves on
