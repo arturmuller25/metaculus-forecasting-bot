@@ -61,6 +61,48 @@ logger = logging.getLogger(__name__)
 ALL_MODELS_FAILED = "every forecasting model failed on this question"
 
 
+# The base-rate lines of the binary prompt. The old one states a single rate
+# for every binary question; the counted one asks for the reference class as
+# "N of D" and gives class priors from the Good Judgment Project data (617
+# questions, 2011 to 2015, data/acervo_outras/gjp/APRENDIZADOS.md: "by date
+# X" 17.8% Yes in 213, a number past a threshold 29% in 31, elections 49% in
+# 41). The leaders' reasoning on our worst questions counts the base rate
+# first (data/resultados_2026-12-02/lideres/raciocinio/PADROES.md, pattern 2),
+# and our published binaries were timid (calibration slope 1.30).
+BASE_RATE_OLD = """\
+You also remember that most things that have never
+happened before do not happen in the next few months. Historically,
+forecasters like you have been overconfident, and only about 35% of
+Metaculus binary questions resolve Yes."""
+BASE_RATE_COUNTED = """\
+You also remember that most things that have never
+happened before do not happen in the next few months. Count the base rate
+instead of assuming one: name the reference class and write it as "N of D"
+from past cases you can list or find. Where you cannot count, start from
+the rates a large forecasting tournament measured by kind of question:
+"will X happen by <date>" resolved Yes about 18% of the time, a number
+crossing a threshold about 29%, and elections or contests between named
+sides about 49%. Then move from that base rate as far as the specific
+evidence for this question warrants, and no further."""
+
+
+def binary_base_rate_arm(post_id: int | None) -> str:
+    """
+    "counted" or "old": which base-rate lines a binary question's prompt
+    carries. BINARY_BASE_RATE_AB=1 (the default) splits questions by the
+    parity of the post id, odd ones counted, so the tournament itself
+    measures the change on comparable questions at no extra cost (read it
+    with this same function); "all" gives every question the counted lines,
+    0 none.
+    """
+    mode = (os.getenv("BINARY_BASE_RATE_AB") or "1").strip().lower()
+    if mode == "all":
+        return "counted"
+    if mode == "0" or post_id is None:
+        return "old"
+    return "counted" if post_id % 2 else "old"
+
+
 def _env_float(name: str, default: float) -> float:
     """Reads a float from the environment, treating empty or blank values as unset."""
     raw = (os.getenv(name) or "").strip()
@@ -1189,10 +1231,8 @@ class ForecasterBot(ForecastBot):
             snapshot: for transient states (an active fire, an outbreak, a
             storm, a crisis) estimate the chance it persists using a daily
             hazard from comparable past cases and the shortest official forecast
-            available. You also remember that most things that have never
-            happened before do not happen in the next few months. Historically,
-            forecasters like you have been overconfident, and only about 35% of
-            Metaculus binary questions resolve Yes.
+            available.
+            {{base_rate}}
 
             Before you commit, check three things that sink otherwise good
             forecasts:
@@ -1219,6 +1259,9 @@ class ForecasterBot(ForecastBot):
             The last thing you write is your final answer as: "Probability: ZZ%", 0-100
             """
         )
+        # Put in after clean_indents, so the lines keep the prompt's margin.
+        arm = binary_base_rate_arm(question.id_of_post)
+        prompt = prompt.replace("{base_rate}", BASE_RATE_COUNTED if arm == "counted" else BASE_RATE_OLD, 1)
 
         answers = await self._ask_models(question, prompt, self._parse_binary, research)
         if len(answers) == 1:
