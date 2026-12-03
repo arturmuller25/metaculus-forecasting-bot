@@ -83,6 +83,12 @@ def refused(fetcher: ct.RawFetcher, url: str) -> str:
 
 SEEN: list[dict] = []
 CSV = b"day,n\n1,4\n2,5\n3,33\n"
+# A tracker page whose numbers are only in its chart script, plus a Datawrapper embed.
+CHART_PAGE = (
+    "<html><body><p>Approval tracker</p><script>Highcharts.chart('c', {series: [{name: 'Approve', data: ["
+    + ",".join(f"[Date.UTC(2026, 9, {d}), {40 + d / 10}]" for d in range(1, 21))
+    + "]}]});</script><iframe src='https://datawrapper.dwcdn.net/Ab1Cd/4/'></iframe></body></html>"
+).encode()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -101,6 +107,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "/big": (200, {"Content-Type": "text/plain"}, b"x" * 300_000),
             "/missing": (404, {"Content-Type": "text/plain"}, b"no such series"),
             "/blob": (200, {"Content-Type": "application/octet-stream"}, bytes(range(256)) * 4),
+            "/tracker": (200, {"Content-Type": "text/html; charset=utf-8"}, CHART_PAGE),
         }
         status, headers, body = routes.get(self.path.split("?")[0], (404, {}, b""))
         self.send_response(status)
@@ -312,6 +319,15 @@ def part_3() -> None:
     server4 = ct.Server(FakeExecutor(), stdout=io.BytesIO(), environ={})
     (listed4,) = talk(server4, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     check("3i. without a fetcher only run_python", [t["name"] for t in listed4["result"]["tools"]], ["run_python"])
+    server5 = ct.Server(FakeExecutor(), fetcher=CountingFetcher(), stdout=io.BytesIO(), environ={})
+    (page,) = talk(server5, call(1, "fetch_raw", url="http://public.test:8080/tracker"))
+    page_text = text_of(page)[0]
+    check("3j. an HTML page: the chart's series and the chart CSV link come before the raw text",
+          ["series Approve" in page_text, "2026-10-20, 42" in page_text,
+           "https://static.dwcdn.net/data/Ab1Cd.csv" in page_text,
+           page_text.index("Data found in the page's code") < page_text.index("Text"),
+           sorted(server5.files)],
+          [True, True, True, True, ["f1.html"]])
 
 
 def part_4() -> None:
@@ -408,6 +424,19 @@ def part_5() -> None:
 # The last commit before the code tool (it already has step 5): with the tool
 # off, the agent's system prompt must match it word for word.
 BEFORE_TOOL = "ed7cd024eec6e4a60c50c20c9e5e318494fc0762"
+# Deliberate edits made to the shared text after BEFORE_TOOL, applied to the
+# old prompt before the comparison, so the check still proves that turning
+# the tool off changes nothing else. 2026-12-03: step 5 without stray line
+# breaks, and the note on data found in a page's code (embedded_data.py).
+LATER_EDITS = [
+    (" \nsettle the question", " settle the question"), (" \nzone of the cutoff", " zone of the cutoff"),
+    (" \nscenario. If", " scenario. If"), (" \nreproduce the last", " reproduce the last"),
+    (" \nNote how often", " Note how often"), (" \n2 years will", " 2 years will"),
+    ("prefer the source's API or data download. Whatever a page",
+     "prefer the source's API or data download. The briefing's block on the resolution sources can list data "
+     "found in a page's code (the series behind a chart, a page's embedded data) and the data files it links to: "
+     "read that before deciding a page has no numbers, and fetch those links when they matter. Whatever a page"),
+]
 
 
 def head_system_agent() -> str | None:
@@ -431,6 +460,9 @@ def part_6() -> None:
         check("6a. the prompt before the tool read with git", None, "a prompt")
     else:
         values = dict(today=agent()._today(), searches=agent().search_cap, fetches=agent().fetch_cap, minutes=5)
+        for before, after in LATER_EDITS:
+            assert before in old, f"later edit not found in the old prompt: {before[:60]!r}"
+            old = old.replace(before, after)
         check("6a. without the tool: the prompt before the tool, word for word", off == old.format(**values), True)
     check("6b. without the tool: no word of it", ["fetch_raw" in off, "run_python" in off], [False, False])
     tools, step4 = ct.agent_prompt()
@@ -600,6 +632,7 @@ def part_9() -> None:
 def part_10() -> None:
     print("\n10. No en or em dash")
     changed = ["cc_code_tool.py", "cc_forecaster.py", "agent_forecaster.py", "README.md", "test_cc_code_tool.py",
+               "embedded_data.py", "test_embedded_data.py", "resolution_fetch.py",
                os.path.join(".github", "workflows", "forecast.yml"), os.path.join(".github", "workflows", "cc_check.yml")]
     dashed = []
     for name in changed:

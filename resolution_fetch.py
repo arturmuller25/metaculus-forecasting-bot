@@ -7,7 +7,10 @@ For each URL (Metaculus pages excluded, at most MAX_URLS):
   1. a direct download: a CSV or JSON file is summarized as data (columns,
      row count, the latest rows, filtered to rows that mention the
      question's key words when the file is large); an HTML page becomes
-     plain text, plus the CSV file it links to, if any (data portals); a
+     plain text, plus the CSV file it links to, if any (data portals),
+     plus the data the page carries in its code (chart series, Next.js
+     data, long tables, data links: embedded_data.py) and the current CSV
+     of each Datawrapper chart (HIDDEN_DATA=0 turns these two off); a
      Humanitarian Data Exchange dataset is read through its CKAN API;
   2. when the direct download is blocked, is a PDF, or brings almost no text
      (a page built by JavaScript), the r.jina.ai reader, which renders the
@@ -25,6 +28,7 @@ import csv
 import html
 import io
 import json
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
@@ -33,9 +37,11 @@ from urllib.parse import urljoin
 
 import requests
 
+import embedded_data
 import rendered_fetch
 
 MAX_URLS = 4
+MAX_DATAWRAPPER = 2  # chart CSVs downloaded per page
 MAX_DOWNLOAD = 25_000_000  # bytes read from one response
 MAX_TEXT = 6_000  # characters kept per URL
 MIN_BODY = 300  # letters and digits below which a downloaded page counts as a shell
@@ -296,14 +302,43 @@ def _read(url: str, words: list[str]) -> str | None:
     parser = _Text()
     parser.feed(text)
     body = parser.text()
-    if len(body) < 500 or _BLOCKED.search(body[:3000]):  # built by JavaScript, or a bot check
+    if _BLOCKED.search(body[:3000]):  # a bot check
+        return None
+    # The numbers a chart or a Next.js page carries in its code: often the
+    # only copy of the series on a page built by JavaScript.
+    hidden = _hidden_data(url, text, words)
+    if len(body) < 500 and not hidden:  # built by JavaScript
         return None
     title = parser.title.strip()
     linked = _linked_data(url, text, words)
-    summary = (f"Title: {title}\n" if title else "") + _focus(body, words) + linked
-    if not linked and rendered_fetch.content_size(body) < MIN_BODY:
+    summary = (f"Title: {title}\n" if title else "") + _focus(body, words) + linked + hidden
+    if not linked and not hidden and rendered_fetch.content_size(body) < MIN_BODY:
         return _Shell(summary)
     return summary
+
+
+def _hidden_data(page_url: str, raw: str, words: list[str]) -> str:
+    """
+    embedded_data's block for the page, plus the CSV behind each Datawrapper
+    chart (at most MAX_DATAWRAPPER), read by the version-free route. "" when
+    the page carries no data in its code or HIDDEN_DATA=0.
+    """
+    if (os.getenv("HIDDEN_DATA") or "").strip() == "0":
+        return ""
+    try:
+        tables, links = embedded_data.extract(raw, page_url)
+        block = embedded_data.render(tables, links, embedded_data.embeds(raw), words)
+    except Exception:  # noqa: BLE001 - the extractor never blocks the page
+        return ""
+    charts = ""
+    for link in [x for x in links if "static.dwcdn.net/data/" in x][:MAX_DATAWRAPPER]:
+        try:
+            status, _, text, truncated = _download(link)
+        except Exception:
+            continue
+        if status < 400 and text.strip():
+            charts += f"\n\nDatawrapper chart data {link} (current version):\n{_summarize_csv(text, words, truncated)}"
+    return (f"\n\n{block}" if block else "") + charts
 
 
 def _read_rendered(url: str, words: list[str]) -> str | None:

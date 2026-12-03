@@ -190,7 +190,10 @@ _EXTENSIONS = {"text/csv": ".csv", "application/csv": ".csv", "application/json"
 AGENT_PROMPT_TOOLS = (
     "\n- fetch_raw takes a URL and downloads it as it is, with no summary: a CSV, JSON, API response or data "
     "table. It saves the file for run_python as data/f1.csv, data/f2.json and so on, and shows you the start of "
-    "its text. At most {fetches} downloads of {mb} MB each; it refuses metaculus.com and private addresses."
+    "its text. On an HTML page it also shows the numbers hidden in the page's code (the series behind a chart, "
+    "Next.js page data) and the data files it links to: use it on a tracker or dashboard page whose chart "
+    "WebFetch cannot read. At most {fetches} downloads of {mb} MB each; it refuses metaculus.com and private "
+    "addresses."
     "\n- run_python runs a Python 3.12 program (standard library only: csv, json, statistics, datetime, math) in "
     "an isolated sandbox with no network and returns what it printed. The files fetch_raw saved are in data/; "
     "nothing else is kept between runs. Print every number you use. At most {runs} runs of {seconds} seconds each."
@@ -779,6 +782,54 @@ def _extension(content_type: str, url: str) -> str:
     return ext if re.fullmatch(r"\.[a-z0-9]{1,5}", ext) else (".txt" if kind.startswith("text/") else ".bin")
 
 
+def _embedded_data_module():
+    """
+    embedded_data.py from this file's own folder. The server runs under
+    python -I, which leaves that folder off sys.path, so it is loaded by
+    path; None when it is missing or fails to load.
+    """
+    global _EMBEDDED
+    if _EMBEDDED is None:
+        try:
+            import importlib.util
+            module = sys.modules.get("embedded_data")
+            if module is None:
+                path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "embedded_data.py")
+                spec = importlib.util.spec_from_file_location("embedded_data", path)
+                module = importlib.util.module_from_spec(spec)
+                # dataclasses look the module up in sys.modules while it loads.
+                sys.modules["embedded_data"] = module
+                try:
+                    spec.loader.exec_module(module)
+                except BaseException:
+                    sys.modules.pop("embedded_data", None)
+                    raise
+            _EMBEDDED = module
+        except Exception:  # noqa: BLE001 - the tool works without it
+            _EMBEDDED = False
+    return _EMBEDDED or None
+
+
+_EMBEDDED: Any = None
+
+
+def _hidden_data(text: str, got: "Fetched") -> str:
+    """
+    For an HTML page, the data it carries in its code (chart series, Next.js
+    data, long tables, data links), as embedded_data words it; "" otherwise.
+    """
+    kind = got.content_type.split(";", 1)[0].strip().lower()
+    if not (kind in ("text/html", "application/xhtml+xml") or (not kind and text.lstrip()[:1] == "<")):
+        return ""
+    module = _embedded_data_module()
+    if module is None:
+        return ""
+    try:
+        return module.summary(text, got.url)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def render(result: Result, timeout_s: float) -> tuple[str, bool]:
     """What the model reads about one run, and whether it counts as an error."""
     if result.error:
@@ -872,7 +923,9 @@ class Server:
                 "Downloads one public http or https URL as it is, with no summary and no JavaScript: a CSV, JSON, "
                 "API response, data table or text page. Saves the response for run_python as data/f1.csv, "
                 "data/f2.json and so on, and returns the file name, the HTTP status, the content type and the start "
-                f"of the text ({PREVIEW_CHARS:,} characters). Sends no login and no cookie. Refuses metaculus.com, "
+                f"of the text ({PREVIEW_CHARS:,} characters). For an HTML page it first lists the data the page "
+                "carries in its code: chart series, Next.js page data, long tables, and links to data files "
+                "and chart CSVs. Sends no login and no cookie. Refuses metaculus.com, "
                 "local names and private addresses. Limits: "
                 f"{self.max_fetches} downloads, {MAX_FETCH_BYTES // 1_000_000} MB each, "
                 f"{MAX_DATA_BYTES // 1_000_000} MB in all, {FETCH_TOTAL_S:g} seconds each."
@@ -1100,6 +1153,9 @@ class Server:
             self._append(self.log_path, {**row, "outcome": f"http {got.status}"})
             body = clip(text, 1_000) if text else f"{len(got.body):,} bytes, not text"
             return f"HTTP {got.status} from {got.url}; nothing saved. The response began:\n{body}", True
+        hidden = _hidden_data(text, got) if text is not None else ""
+        if hidden:
+            row["hidden_data"] = hidden.split("\n", 1)[0][:160]
         with self._lock:
             used = sum(len(v) for v in self.files.values())
             if used + len(got.body) > MAX_DATA_BYTES:
@@ -1120,6 +1176,8 @@ class Server:
             head += f" run_python reads it as open('data/{name}')."
         if text is None:
             return head + " It is not text: read it in run_python.", False
+        if hidden:
+            head += "\n" + hidden
         shown = text[:PREVIEW_CHARS]
         more = f" (first {len(shown):,} of {len(text):,} characters)" if len(text) > len(shown) else ""
         return f"{head}\nText{more}:\n{shown}", False
