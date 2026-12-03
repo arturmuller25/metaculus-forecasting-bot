@@ -169,17 +169,45 @@ def yahoo_bars(symbol: str, years: int = 10) -> list[Bar]:
         return _CACHE[key]
     data = _yahoo_chart(symbol, years)["chart"]["result"][0]
     quote = data["indicators"]["quote"][0]
-    offset = data["meta"].get("gmtoffset", 0)
+    to_day = _trading_day_reader(data["meta"])
     bars = []
     for ts, high, close in zip(data["timestamp"], quote["high"], quote["close"]):
         if close is None or high is None:
             continue
-        # Daily bars are stamped at the session open; shifted to the
-        # exchange's zone, the date is the trading day.
-        day = datetime.fromtimestamp(ts + offset, tz=timezone.utc).date()
-        bars.append(Bar(day, float(high), float(close)))
+        bars.append(Bar(to_day(ts), float(high), float(close)))
     _CACHE[key] = bars
     return bars
+
+
+def _trading_day_reader(meta: dict):
+    """
+    The trading day of a Yahoo daily bar from its timestamp.
+
+    Stocks and indices are stamped at the session open (09:30 New York), but
+    futures and currencies at midnight of the exchange's zone (CL=F at 00:00
+    New York, BRL=X at 00:00 London). `gmtoffset` is the zone's offset on the
+    download day only: shifting every bar by it put the summer bars of a
+    chart downloaded in winter at 23:00 of the day before, one trading day
+    early (audit of 2026-12-03, DEIXAMOS_PASSAR.md C7). Each bar is therefore
+    converted with the offset in force at its own time, from the zone's name.
+    """
+    zone = None
+    name = meta.get("exchangeTimezoneName")
+    if name:
+        try:
+            from zoneinfo import ZoneInfo
+
+            zone = ZoneInfo(name)
+        except Exception:  # noqa: BLE001 - unknown zone or no tz database: fall back to the offset
+            zone = None
+    if zone is not None:
+        return lambda ts: datetime.fromtimestamp(ts, tz=zone).date()
+    # Without the zone, the download-day offset can be an hour off the bar's.
+    # No daily session is stamped between 22:00 and midnight local, so a bar
+    # landing there is a midnight stamp an hour early: two hours forward
+    # puts it on its day and leaves an open-time stamp on its own.
+    offset = meta.get("gmtoffset", 0) or 0
+    return lambda ts: datetime.fromtimestamp(ts + offset + 7200, tz=timezone.utc).date()
 
 
 def fred_series(series_id: str) -> list[Bar]:
