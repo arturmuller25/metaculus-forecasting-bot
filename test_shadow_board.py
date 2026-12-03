@@ -747,6 +747,194 @@ def test_promoted_titular_keep_and_demote():
             assert "one_pass on numeric+discrete since 2026-11-20; today elsewhere" in result["markdown"]
 
 
+# ---------------------------------------------------------------------------
+# market_anchor and implied_vol_width (REGRA.md of 2026-12-03)
+# ---------------------------------------------------------------------------
+
+
+def test_market_recalibration():
+    import market_anchor as ma
+
+    # The paper's example: 70 cents on politics a week before the close, b = 1.83, about 83% with a = 0.
+    star = ma.recalibrate(0.7, "politics", 7 * 86400)
+    assert abs(star - ma.sigmoid(-0.057 + 1.83 * ma.logit(0.7))) < 1e-12 and 0.81 < star < 0.83
+    assert ma.recalibrate(0.7, "other", 7 * 86400) == 0.7
+    assert ma.recalibrate(0.999, "other", 0) == 0.99 and ma.recalibrate(0.0, "other", 0) == 0.01
+    assert ma.recalibrate(0.999, "politics", 30 * 86400) == 0.99  # clipped on both sides
+    assert [ma.bin_of(h * 3600) for h in (0, 0.99, 1, 23.9, 24, 47.9, 48, 167.9, 168, 719, 720, 9999)] == \
+        [0, 0, 1, 4, 5, 5, 6, 6, 7, 7, 8, 8]
+    weather_short = ma.recalibrate(0.8, "weather", 1800)  # b 0.69: extreme short weather prices pulled in
+    assert 0.5 < weather_short < 0.8
+    assert ma.domain_of("Will the Seahawks beat the Broncos?") == "sports"
+    assert ma.domain_of("Will Brent crude close above $104 per barrel on October 29, 2026?") == "finance"
+    assert ma.domain_of("Will Donald Trump and Vladimir Putin meet in person before December 1, 2026?") == "politics"
+    assert ma.domain_of("Will an Atlantic hurricane exist at any point between October 1 and October 3, 2026?") == "weather"
+    assert ma.domain_of("Will SSI release an AI model to the public in 2026?") == "other"
+
+
+def write_anchor_cache(root: str, post_id: int, points: list[tuple[float, float]], *, equivalent=True,
+                       orientation=1, volume=5000.0, searched=True) -> None:
+    import market_anchor as ma
+
+    os.makedirs(os.path.join(root, "history"), exist_ok=True)
+    pair = {"venue": "kalshi", "contract_id": f"KXTEST-{post_id}", "series": "KXTEST", "equivalent": equivalent,
+            "orientation": orientation, "volume": volume, "close": "2026-11-29T12:00:00Z", "domain": "politics"}
+    cands = {str(post_id): {"post_id": post_id, "candidates": []}} if searched else {}
+    with open(os.path.join(root, "candidates.json"), "w", encoding="utf-8") as fh:
+        json.dump(cands, fh)
+    with open(os.path.join(root, "pairs.json"), "w", encoding="utf-8") as fh:
+        json.dump({str(post_id): {"pairs": [pair]}} if searched else {}, fh)
+    with open(ma.history_path(root, pair, post_id), "w", encoding="utf-8") as fh:
+        json.dump({"points": [{"t": t, "p": p} for t, p in points]}, fh)
+    ma._FILES.clear()
+
+
+def test_market_anchor_variant():
+    import market_anchor as ma
+
+    c = case_of(post(40, "binary", "yes", "2026-11-22", T0, title="Will the Senate pass the bill by November 29, 2026?"),
+                {SON: 0.6, AGENT: 0.8})
+    p = bot._logodds_mean([0.6, 0.8])
+    saved = ma.DIR
+    try:
+        with tempfile.TemporaryDirectory() as root:
+            ma.DIR = root
+            tau = ma._ts("2026-11-29T12:00:00Z") - T0
+            write_anchor_cache(root, 40, [(T0 - 7200, 0.30), (T0 + 600, 0.95)])  # the later price is never read
+            star = ma.sigmoid(-0.057 + ma.SLOPES["politics"][ma.bin_of(tau)] * ma.logit(0.30))
+            q = run(vs.market_anchor(c))[1]
+            assert abs(ma.logit(q) - (0.5 * ma.logit(p) + 0.5 * ma.logit(star))) < 1e-9 and q < p
+            write_anchor_cache(root, 40, [(T0 - 7200, 0.30)], orientation=-1)  # the contract's Yes is our No
+            q = run(vs.market_anchor(c))[1]
+            assert abs(ma.logit(q) - (0.5 * ma.logit(p) + 0.5 * ma.logit(1 - star))) < 1e-9 and q > p
+            # No usable price, a low volume or no equivalent contract: today's pool.
+            for kwargs, points in (({}, [(T0 - 25 * 3600, 0.3)]), ({}, [(T0 + 60, 0.3)]), ({"volume": 999.0}, [(T0 - 60, 0.3)]),
+                                   ({"equivalent": False}, [(T0 - 60, 0.3)])):
+                write_anchor_cache(root, 40, points, **kwargs)
+                assert run(vs.market_anchor(c)) == run(vs.today(c)), kwargs
+            write_anchor_cache(root, 40, [(T0 - 60, 0.3)], searched=False)
+            assert unavailable(vs.market_anchor(c)).startswith("no market search recorded")
+    finally:
+        ma.DIR = saved
+        ma._FILES.clear()
+
+
+def bs_chain(spot: float, strikes: list[float], years: float, vol: float, expiry: int, spread: float = 0.02) -> dict:
+    import implied_vol as iv
+
+    def rows(call: bool) -> list[dict]:
+        out = []
+        for k in strikes:
+            mid = iv.bs_price(spot, k, years, vol, call)
+            out.append({"strike": k, "bid": round(mid - spread / 2, 4), "ask": round(mid + spread / 2, 4),
+                        "impliedVolatility": 9.9})
+        return out
+
+    return {"expirationDate": expiry, "calls": rows(True), "puts": rows(False)}
+
+
+def test_implied_vol_reads_the_chain():
+    import implied_vol as iv
+
+    now = datetime(2026, 11, 22, 15, tzinfo=timezone.utc)
+    e1 = int(datetime(2026, 11, 27, tzinfo=timezone.utc).timestamp())
+    e2 = int(datetime(2026, 12, 4, tzinfo=timezone.utc).timestamp())
+    years = (datetime(2026, 12, 4, iv.CLOSE_UTC_H, tzinfo=timezone.utc) - now).total_seconds() / (365 * 86400)
+    strikes = [90.0, 95.0, 100.0, 105.0, 110.0]
+    pages = {None: {"expirationDates": [e1, e2], "quote": {"regularMarketPrice": 101.5},
+                    "options": [bs_chain(101.5, strikes, 0.01, 0.5, e1)]},
+             e2: {"expirationDates": [e1, e2], "quote": {"regularMarketPrice": 101.5},
+                  "options": [bs_chain(101.5, strikes, years, 0.30, e2)]}}
+    asked = []
+
+    def fake_get(url, params):
+        asked.append((url, dict(params)))
+        return {"optionChain": {"result": [pages[params.get("date")]]}}
+
+    title = "What will be the closing price of Apple (AAPL) on 30 November 2026?"
+    rec = iv.for_question(title, None, now=now, get=fake_get)
+    # The first expiry on or after the target day (30/11) is 4/12, read on its own page.
+    assert rec["expiry"] == "2026-12-04" and rec["symbol"] == "AAPL" and rec["strikes"] == [100.0, 105.0], rec
+    assert abs(rec["iv"] - 0.30) < 0.003 and rec["spot"] == 101.5 and abs(rec["years"] - years) < 1e-5
+    assert [p.get("date") for _, p in asked] == [None, e2] and all(u.endswith("/AAPL") for u, _ in asked)
+    # The S&P 500 is read through ^SPX; Ibovespa and B3 tickers have no Yahoo options; no symbol, no call.
+    assert iv.option_symbol("^GSPC") == "^SPX" and iv.option_symbol("^BVSP") is None and iv.option_symbol("PETR4.SA") is None
+    asked.clear()
+    assert iv.for_question("Will it rain in Paris on 30 November 2026?", None, now=now, get=fake_get) is None and not asked
+    # A failure is silent.
+    assert iv.for_question(title, None, now=now, get=lambda u, p: 1 / 0) is None
+    # A price outside the model's range has no volatility.
+    assert iv.implied(0.001, 100, 50, 0.1, True) is None and iv.implied(101, 100, 50, 0.1, True) is None
+
+
+def test_implied_vol_recorded_by_the_bot():
+    import types
+
+    import implied_vol as iv
+
+    q = types.SimpleNamespace(id_of_post=77, id_of_question=770, page_url="https://example.org/q/77",
+                              question_text="What will be the closing price of Apple (AAPL) on 30 November 2026?",
+                              scheduled_resolution_time=None)
+    record = {"symbol": "AAPL", "iv": 0.31, "spot": 101.5, "expiry": "2026-12-04"}
+    saved = (bot.FORECAST_LOG, iv.for_question, os.environ.get("IMPLIED_VOL"))
+    try:
+        with tempfile.TemporaryDirectory() as root:
+            bot.FORECAST_LOG = os.path.join(root, "forecasts.jsonl")
+            iv.for_question = lambda title, when: dict(record)
+            me = types.SimpleNamespace()
+            run(bot.ForecasterBot._record_implied_vol(me, q))
+            run(bot.ForecasterBot._record_implied_vol(me, q))  # once per question
+            os.environ["IMPLIED_VOL"] = "0"
+            run(bot.ForecasterBot._record_implied_vol(types.SimpleNamespace(), q))
+            os.environ.pop("IMPLIED_VOL")
+
+            def boom(title, when):
+                raise RuntimeError("down")
+
+            iv.for_question = boom
+            run(bot.ForecasterBot._record_implied_vol(types.SimpleNamespace(), q))
+            with open(bot.FORECAST_LOG, encoding="utf-8") as fh:
+                rows = [json.loads(line) for line in fh]
+            assert len(rows) == 1, rows
+            r = rows[0]
+            assert (r["post_id"], r["role"], r["model"], r["forecast"], r["iv"], r["expiry"]) == \
+                (77, "data", iv.MODEL, 0.31, 0.31, "2026-12-04"), r
+    finally:
+        bot.FORECAST_LOG, iv.for_question = saved[0], saved[1]
+        if saved[2] is None:
+            os.environ.pop("IMPLIED_VOL", None)
+        else:
+            os.environ["IMPLIED_VOL"] = saved[2]
+
+
+def test_implied_vol_width():
+    import implied_vol as iv
+
+    members = {SON: percentiles(50, 15), AGENT: percentiles(42, 6)}
+    title = "What will be the closing price of Apple (AAPL) on 30 November 2026?"
+    c = case_of(post(41, "numeric", "47.0", "2026-11-22", T0, title=title), members)
+    assert unavailable(vs.implied_vol_width(c)) == "no implied volatility recorded"
+    c.data = {iv.MODEL: {"iv": 0.30}}
+    narrow = run(vs.implied_vol_width(c))
+    c.data = {iv.MODEL: {"iv": 0.90}}
+    wide = run(vs.implied_vol_width(c))
+    today = run(vs.today(c))
+    assert narrow != today and wide != narrow
+    s = {k: ls.log_score(v, c.row, c.question) for k, v in (("narrow", narrow), ("wide", wide))}
+    assert s["narrow"] > s["wide"]  # the outcome sits at our median: the narrower width scores higher
+    other = case_of(post(42, "numeric", "47.0", "2026-11-22", T0, title="How many seats will the party win?"), members)
+    assert run(vs.implied_vol_width(other)) == run(vs.today(other))
+
+
+def test_data_records_window():
+    rows = [{"role": "data", "model": "implied_vol/yahoo", "t": T0 - 600, "iv": 0.2},
+            {"role": "data", "model": "implied_vol/yahoo", "t": T0 - 60, "iv": 0.3},
+            {"role": "data", "model": "implied_vol/yahoo", "t": T0 + 3600, "iv": 0.9},  # after the publication
+            {"role": "member", "model": SON, "t": T0 - 30, "forecast": 0.5}]
+    got = sb.data_records(rows, T0)
+    assert list(got) == ["implied_vol/yahoo"] and got["implied_vol/yahoo"]["iv"] == 0.3
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     logging.disable(logging.WARNING)  # the library warns on every renormalized option list

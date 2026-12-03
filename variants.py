@@ -36,6 +36,11 @@ B1, B2, P5) read every member that answered, benched ones included, and where
 they fall back to a pool it is that one; on questions before AGENT_ALONE
 nothing changes for them. The other variants change today's forecast, the
 agent alone where it was published alone.
+  market_anchor        a binary question's equivalent Polymarket or Kalshi contract at the
+                       time of our forecast, recalibrated by domain and horizon, mixed half
+                       and half in log-odds with our pool (market_anchor.py, from its cache)
+  implied_vol_width    the close of one stock, ETF or index: our median with a lognormal width
+                       from the option-implied volatility recorded when we forecast (implied_vol.py)
 
 The math is production's own: live_score.pooled_values (the pool as
 published), forecast_replay.published_cdf (the numeric CDF, with the knobs
@@ -66,6 +71,7 @@ BOLDNESS = "binary boldness"  # log-odds, extremizing, the agent's weight, P5
 WIDTH = "numeric width"  # widening, B2 (the width the agent picks per question)
 STANDARDIZATION = "cdf standardization"  # V2
 MC_POOL = "multiple choice pool"  # no lever of its own measured yet
+MARKET = "market anchor"  # a prediction market's price mixed into the binary pool
 # Who answers, or with what weight, acts on a different mechanism in each
 # question group: on binaries it is the boldness of the pool (the agent's
 # weight and P5 are listed there), on numeric and discrete questions the
@@ -100,6 +106,7 @@ class Case:
     members: dict[str, object]  # model -> recorded forecast, the published pool's members
     shadows: dict[str, object] = field(default_factory=dict)  # the same run's shadows
     texts: dict[str, str] = field(default_factory=dict)  # model -> answer text, when the record has one
+    data: dict[str, dict] = field(default_factory=dict)  # model -> the same run's "data" record (implied_vol.MODEL)
     # Members that answered and were left out because the agent was published
     # alone (AGENT_ALONE): recorded as "benched" (live_score.pick_benched).
     # Last, so the fields before keep their places.
@@ -432,6 +439,52 @@ async def volatility_width(case: Case) -> list[float]:
     return [float(x) for x in cdf]
 
 
+# ---------------------------------------------------------------------------
+# Shadows of 2026-12-03 (data/resultados_2026-12-03/mercado_e_opcoes/REGRA.md,
+# fixed before any score): judged on questions published from 2026-12-04 on.
+# ---------------------------------------------------------------------------
+
+
+async def market_anchor(case: Case) -> list[float]:
+    import market_anchor as ma
+
+    _, p = await today(case)
+    try:
+        q = ma.anchored(case.row["post_id"], case.row["published_at"], case.row.get("title", ""), p)
+    except ma.NoSearch as why:
+        raise Unavailable(f"no market search recorded ({why})") from why
+    if q is None:  # searched: no equivalent contract with a price at our forecast
+        return [1 - p, p]
+    return [1 - q, q]
+
+
+async def implied_vol_width(case: Case) -> list[float]:
+    import math
+    from datetime import datetime, timezone
+    from statistics import NormalDist
+
+    import forecast_replay as fr
+    import implied_vol
+    import market_baseline as mb
+
+    if stock_symbol(case.row.get("title", "")) is None:
+        return await today(case)
+    record = case.data.get(implied_vol.MODEL) or {}
+    iv = record.get("iv")
+    if not iv or iv <= 0:
+        raise Unavailable("no implied volatility recorded")
+    forecast_day = datetime.fromtimestamp(case.row["published_at"], timezone.utc).date()
+    days = (target_day(case) - forecast_day).days
+    if days < 1:
+        raise Unavailable("target day not after the forecast")
+    width = float(iv) * math.sqrt(days / 365)
+    m = _median_of(await today(case), case.question)
+    z = NormalDist()
+    pts = [(p / 100, m * math.exp(z.inv_cdf(p / 100) * width)) for p in mb.PERCENTILES]
+    cdf = await fr.published_cdf([pts], case.question, integer=case.integer, widen=1.0)
+    return [float(x) for x in cdf]
+
+
 TODAY = Variant("today", "titular", "free", 0.0, GROUPS_ALL, SELECTION_END, today,
                 "the pool as production publishes it")
 
@@ -473,5 +526,9 @@ VARIANTS = (
     # left. Unavailable elsewhere, where it would be today itself.
     Variant("members_pool", MEMBER_MIX, "free", 1.0, GROUPS_ALL, "2026-12-03", members_pool,
             "the pool of every member that answered, in place of the agent published alone"),
+    Variant("market_anchor", MARKET, "free", 0.5, BINARY, "2026-12-04", market_anchor,
+            "the equivalent Polymarket or Kalshi contract, recalibrated by domain and horizon, half the log-odds"),
+    Variant("implied_vol_width", WIDTH, "free", 0.5, NUMERIC, "2026-12-04", implied_vol_width,
+            "the close of one stock, ETF or index: our median, lognormal width from the recorded implied volatility"),
 )
 BY_NAME = {v.name: v for v in VARIANTS}

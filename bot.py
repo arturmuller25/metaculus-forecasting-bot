@@ -45,6 +45,7 @@ import anthropic_credit
 import claude_search
 import evidence_packet
 import gap_fill
+import implied_vol
 import market_query
 import supervisor as supervisor_module
 from calibration import apply_platt
@@ -1523,6 +1524,7 @@ class ForecasterBot(ForecastBot):
                 )
             return distribution
 
+        implied = asyncio.create_task(self._record_implied_vol(question))
         try:
             answers = await self._ask_models(question, prompt, parse, research)
         except RuntimeError as exc:
@@ -1532,6 +1534,9 @@ class ForecasterBot(ForecastBot):
             if alone is None:
                 raise
             return alone
+        finally:
+            # Never raises (_record_implied_vol), so it holds no failure back.
+            await implied
         if len(answers) == 1:
             _, prediction, text = answers[0]
             prediction, note = await self._blend_market_baseline(question, prediction)
@@ -1592,6 +1597,32 @@ class ForecasterBot(ForecastBot):
             reasoning="Published as the statistical baseline from market data alone: no model answered.\n\n"
             + baseline.render(),
         )
+
+    async def _record_implied_vol(self, question: NumericQuestion) -> None:
+        """
+        On the close of one stock, ETF or index (variants.stock_symbol), the
+        at-the-money implied volatility of the first Yahoo option expiry on
+        or after the target day, recorded as role "data" for the shadow
+        variant implied_vol_width (implied_vol.py). Changes nothing that is
+        published; never raises; IMPLIED_VOL=0 turns it off.
+        """
+        if os.getenv("IMPLIED_VOL", "1").strip() == "0":
+            return
+        done = self.__dict__.setdefault("_implied_vol_done", set())
+        if question.id_of_post in done:
+            return
+        done.add(question.id_of_post)
+        try:
+            record = await asyncio.wait_for(
+                asyncio.to_thread(implied_vol.for_question, question.question_text,
+                                  getattr(question, "scheduled_resolution_time", None)),
+                timeout=implied_vol.BUDGET_S + 5,
+            )
+        except Exception as exc:  # noqa: BLE001 - a shadow's data; the forecast goes on
+            logger.info(f"Implied volatility skipped on {question.page_url}: {type(exc).__name__}")
+            return
+        if record:
+            _record(question, implied_vol.MODEL, "data", record["iv"], record)
 
     async def _blend_market_baseline(
         self, question: NumericQuestion, forecast: NumericDistribution

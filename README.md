@@ -269,6 +269,7 @@ All optional; defaults live in `main.py`. See `.env.example`.
 | `MARKET_BASELINE` | on | `0` turns off the market statistics block in the research |
 | `MARKET_BASELINE_WEIGHT` | `0.8` | share of the statistical baseline in the published CDF of market-series questions; `0` publishes the models' forecast only |
 | `MARKET_BASELINE_ALONE` | `1` | when every model fails on a market-series question, publish the statistical baseline alone instead of nothing; `0` turns it off |
+| `IMPLIED_VOL` | on | `0` turns off recording the option-implied volatility (Yahoo) on the close of one stock, ETF or index, a `data` record for the shadow `implied_vol_width` (`implied_vol.py`); never changes the published forecast |
 | `MARKET_QUERY` | on (off with `--claude-only`) | `0` turns off the baseline for single-series market questions (a shadow record) |
 | `MARKET_QUERY_BLOCK` | off | `1` also shows that baseline to the forecasters |
 | `MARKET_QUERY_MODEL` | `openrouter/openai/gpt-5.6-sol` | model that names the series of a single-series question, at low effort |

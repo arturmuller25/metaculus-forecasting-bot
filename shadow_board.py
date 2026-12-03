@@ -190,6 +190,21 @@ def start_of(day: str) -> float:
     return datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp()
 
 
+def data_records(rows: list[dict], published_at: float) -> dict[str, dict]:
+    """
+    The latest "data" record per model (implied_vol.py writes one) of the
+    run behind the published forecast, in the window the member records
+    come from: written before the forecast was published, so a variant that
+    reads it uses nothing published later.
+    """
+    out: dict[str, dict] = {}
+    for r in rows:
+        if r.get("role") == "data" and published_at - ls.BEFORE_S <= r["t"] <= published_at + ls.AFTER_S:
+            if r["model"] not in out or r["t"] > out[r["model"]]["t"]:
+                out[r["model"]] = r
+    return out
+
+
 def build_cases(rounds: list[str], records: dict) -> tuple[list[vs.Case], list[dict], list[str]]:
     """(cases, skipped questions, notes) from `project:folder` round specs; a folder without a cache is a note."""
     import forecast_replay as fr
@@ -226,6 +241,7 @@ def build_cases(rounds: list[str], records: dict) -> tuple[list[vs.Case], list[d
                 shadows={m: r["forecast"] for m, r in shadows.items()},
                 benched={m: r["forecast"] for m, r in benched.items()},
                 texts={m: r[vs.TEXT_KEY] for m, r in {**members, **benched}.items() if r.get(vs.TEXT_KEY)},
+                data=data_records(records.get(row["post_id"], {}).get(note, []), row["published_at"]),
             ))
     return cases, skipped, notes
 
