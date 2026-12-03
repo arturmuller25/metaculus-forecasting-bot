@@ -61,7 +61,12 @@ Isolation. Every call is a new CLI process that:
   the CLI from the subscription to paid API billing;
 - has no tool that runs commands or reads files. On the runner a command
   could read the bot's secrets from the parent process, so the agent gets
-  WebSearch and WebFetch and nothing else.
+  WebSearch and WebFetch and nothing else, unless CC_CODE_TOOL=1 adds
+  cc_code_tool's MCP server: fetch_raw (a public file as it is, downloaded
+  by that server) and run_python (a program in a Docker container with no
+  network, no mount and no variable of the host). See that module for why
+  neither can reach the token. CC_CODE_TOOL_SELFTEST=fail (set by the
+  workflow when cc_code_tool --selftest failed on the runner) keeps it off.
 The first event of every run lists what the CLI loaded; a run that loaded
 anything else, or that used an API key, is rejected (_audit).
 
@@ -75,7 +80,9 @@ writes or returns: the call log, the events files, error messages and the
 answer (_scrub).
 
 Differences from the API agent: WebFetch returns a small model's answer about
-the page, not the page; there is no code sandbox; and metaculus.com is denied
+the page, not the page; there is no code sandbox unless CC_CODE_TOOL=1 (then
+fetch_raw gives the raw file and run_python the arithmetic, as two tools
+rather than code that fetches); and metaculus.com is denied
 to WebFetch by a permission rule but only excluded from WebSearch by an
 instruction (the CLI has no rule for it), so a run whose search results or
 fetched URLs include Metaculus is rejected after the fact.
@@ -109,6 +116,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+import cc_code_tool
 from agent_forecaster import _FORMATS, _QUESTION_RE, _kind, finish_answer
 
 logger = logging.getLogger(__name__)
@@ -120,6 +128,24 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # call's raw event stream in that folder (page summaries and the model's
 # text, not the prompt): for tests and audits, off in production.
 CALL_LOG = os.path.join("logs", "cc_calls.jsonl")
+
+# One JSON line per fetch_raw and run_python call of cc_code_tool's server,
+# written by the server itself (the program, its output, the URL, the
+# outcome). CC_CODE_LOG overrides the path.
+CODE_LOG = os.path.join("logs", "cc_code.jsonl")
+
+
+def code_tool_enabled() -> bool:
+    """
+    Whether the agent gets cc_code_tool's fetch_raw and run_python: CC_CODE_TOOL
+    is "1" and the workflow's selftest of the sandbox on this machine did not
+    fail (CC_CODE_TOOL_SELFTEST, "fail" when it did; unset off the runner).
+    Off by default.
+    """
+    if (os.getenv("CC_CODE_TOOL") or "").strip() != "1":
+        return False
+    return (os.getenv("CC_CODE_TOOL_SELFTEST") or "").strip().lower() != "fail"
+
 
 # Seconds for the whole CLI process, by mode, when the constructor gets none.
 # Measured on 2026-11-15 on prompts of MiniBench round 4 (CLI 2.1.325): six
@@ -219,8 +245,11 @@ _SYSTEM_PLAIN = (
 
 # agent_forecaster._SYSTEM for the CLI's tools. The research floor ("at least
 # 3 web searches and ... 2 pages") is the one measured there on 2026-10-21.
+# {tool_list}, {code_tools} and {step4} come from _SYSTEM_TOOLS_OFF without the
+# code tool (the text from before it, word for word) and from
+# cc_code_tool.agent_prompt with it (CC_CODE_TOOL=1).
 _SYSTEM_AGENT = """\
-You are an expert forecaster working alone with WebSearch and WebFetch. Today is {today} (UTC).
+You are an expert forecaster working alone with {tool_list}. Today is {today} (UTC).
 
 The user message is a forecasting task written for a forecaster without tools. \
 It contains the question, the resolution criteria and fine print, and a \
@@ -236,7 +265,7 @@ about that page, not the page itself. Ask it for the exact figures, dates, \
 table rows or sentences you need, quoted, and fetch again with a sharper \
 prompt when the answer is vague. It opens any public URL, including one you \
 build yourself (an API query, a CSV or JSON download, a filtered data view). \
-When a URL redirects to another host it reports the new URL: fetch that one.
+When a URL redirects to another host it reports the new URL: fetch that one.{code_tools}
 
 Before you forecast, use the tools to check what matters most, in this order:
 1. The resolution source. Open the exact page, dataset, table or document the \
@@ -253,10 +282,7 @@ language too when relevant.
 official agenda, the filing (for example on SEC EDGAR), the publisher's \
 release calendar. Check that each document's date and year are the ones this \
 question is about.
-4. When the answer depends on data, get the numbers themselves from the \
-source's table, CSV or API with WebFetch and work the figure out step by step \
-instead of estimating (a 7-day sum, a year-to-date count, the share of days \
-above a level, a base rate from past releases).
+4. {step4}
 5. How the deciding number comes about. Find which release or bulletin will 
 settle the question (the publication calendar, holidays, revisions, the time 
 zone of the cutoff) and treat each release that could decide it as its own 
@@ -291,6 +317,16 @@ it specifies.
 WebSearch asks for a list of sources at the end of a reply: give the sources \
 with the facts above instead. The answer block is the very last thing you \
 write. Write nothing after it."""
+
+_SYSTEM_TOOLS_OFF = {
+    "tool_list": "WebSearch and WebFetch",
+    "code_tools": "",
+    "step4": "When the answer depends on data, get the numbers themselves from the "
+             "source's table, CSV or API with WebFetch and work the figure out step by step "
+             "instead of estimating (a 7-day sum, a year-to-date count, the share of days "
+             "above a level, a base rate from past releases).",
+}
+_TOOL_LIST_ON = "WebSearch, WebFetch, fetch_raw and run_python (a Python sandbox)"
 
 # The repair call has no memory of the first one (sessions are not recorded),
 # so it gets the task and the reply again.
@@ -1094,8 +1130,14 @@ def _judge_credential(stdout: bytes, stderr: bytes) -> bool:
     return True
 
 
-def _audit(init: dict | None, tools: set[str]) -> list[str]:
-    """What the CLI loaded that it should not have, from its first event. Empty when the run was isolated."""
+def _audit(init: dict | None, tools: set[str], code_tool: bool = False) -> list[str]:
+    """
+    What the CLI loaded that it should not have, from its first event. Empty
+    when the run was isolated. With code_tool, cc_code_tool's server is the
+    one MCP server allowed and its two tools the only ones beyond `tools`; a
+    server that failed to connect, and so added no tool, is not a problem:
+    the agent researched without the code tools and its answer stands.
+    """
     if init is None:
         return ["the CLI sent no init event"]
     problems = []
@@ -1109,9 +1151,17 @@ def _audit(init: dict | None, tools: set[str]) -> list[str]:
     if version is None or version < MIN_CLI_VERSION:
         problems.append(f"CLI version {init.get('claude_code_version')!r} is older than "
                         f"{'.'.join(map(str, MIN_CLI_VERSION))}, the oldest version tested")
-    if set(init.get("tools") or []) != tools:
-        problems.append(f"tools are {sorted(init.get('tools') or [])}, expected {sorted(tools)}")
-    for key in ("mcp_servers", "skills", "slash_commands", "agents"):
+    loaded = set(init.get("tools") or [])
+    code = set(cc_code_tool.TOOL_FULL_NAMES) if code_tool else set()
+    if not tools <= loaded <= tools | code:
+        expected = sorted(tools) + ([f"{sorted(code)} if connected"] if code else [])
+        problems.append(f"tools are {sorted(loaded)}, expected {expected}")
+    servers = init.get("mcp_servers") or []
+    if code_tool:
+        servers = [x for x in servers if not (isinstance(x, dict) and x.get("name") == cc_code_tool.SERVER_NAME)]
+    if servers:
+        problems.append(f"mcp_servers loaded: {json.dumps(servers, ensure_ascii=False)[:160]}")
+    for key in ("skills", "slash_commands", "agents"):
         if init.get(key):
             problems.append(f"{key} loaded: {json.dumps(init[key], ensure_ascii=False)[:160]}")
     # dontAsk is set only inside --settings, and the CLI silently ignores a
@@ -1145,6 +1195,7 @@ class ClaudeCodeForecaster:
         time_limit_s: int | None = None,
         max_turns: int | None = None,
         claude_bin: str | None = None,
+        code_tool: bool | None = None,
     ) -> None:
         model = model.strip().removeprefix("anthropic/")
         if not _MODEL_RE.fullmatch(model):
@@ -1162,6 +1213,11 @@ class ClaudeCodeForecaster:
         self.search_cap = min(MAX_SEARCHES, max(3, budget * 2 // 5))
         self.fetch_cap = min(MAX_FETCHES, max(2, budget - self.search_cap))
         self.claude_bin = claude_bin
+        # cc_code_tool's fetch_raw and run_python, for the agent only (never
+        # the plain forecaster or the repair call). None reads CC_CODE_TOOL.
+        self.code_tool = self.tools and (code_tool_enabled() if code_tool is None else bool(code_tool))
+        # The record name stays the same: the code tool is a setting of the
+        # agent, like its time limit, and shows in each call's log line.
         self.model = f"{'claudecode-agent' if self.tools else 'claudecode'}/{model}@{effort}"
         # The model family, which a usage limit of its own can hold (ClaudeCodeLimit.family).
         self.family = _family(model)
@@ -1178,7 +1234,9 @@ class ClaudeCodeForecaster:
         example "claudecode/claude-opus-5-5@high". The effort is one of low,
         medium, high, xhigh and max, and defaults to high. CC_TIME_LIMIT and
         CC_AGENT_TIME_LIMIT override the time limits and CC_MAX_TURNS the
-        agent's turns. No variable gives the agent another tool.
+        agent's turns. CC_CODE_TOOL=1 gives the agent cc_code_tool's
+        fetch_raw and run_python (code_tool_enabled); no other variable gives
+        it another tool.
         """
         head, sep, body = spec.strip().partition("/")
         if head not in ("claudecode", "claudecode-agent") or not sep:
@@ -1231,7 +1289,12 @@ class ClaudeCodeForecaster:
     def _system(self, time_limit_s: float | None = None) -> str:
         if not self.tools:
             return _SYSTEM_PLAIN
+        parts = dict(_SYSTEM_TOOLS_OFF)
+        if self.code_tool:
+            code_tools, step4 = cc_code_tool.agent_prompt()
+            parts = {"tool_list": _TOOL_LIST_ON, "code_tools": code_tools, "step4": step4}
         return _SYSTEM_AGENT.format(
+            **parts,
             today=self._today(),
             searches=self.search_cap,
             fetches=self.fetch_cap,
@@ -1281,12 +1344,23 @@ class ClaudeCodeForecaster:
             "--max-turns", str(max_turns),
             "--no-session-persistence",
         ]
+        if tools and self.code_tool:
+            # The server is cc_code_tool.py, started by the CLI with -I and a
+            # baseline environment (CLI_ENV in _env); --strict-mcp-config
+            # stays, so it is the only MCP server.
+            log = os.path.abspath(os.getenv("CC_CODE_LOG") or CODE_LOG)
+            args = cc_code_tool.with_code_tool(args, cc_code_tool.mcp_config(cc_code_tool.server_args(log_path=log)))
         return args
 
     def _env(self, tools: bool) -> dict[str, str]:
         extra = {}
         if tools:
             extra["CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION"] = str(self.search_cap)
+            if self.code_tool:
+                # Above all CLAUDE_CODE_MCP_ALLOWLIST_ENV: without it the CLI
+                # would hand the server its own environment, token included
+                # (the server then refuses both tools).
+                extra.update(cc_code_tool.CLI_ENV)
         return _child_env(extra)
 
     def _log(self, s: dict) -> None:
@@ -1347,8 +1421,10 @@ class ClaudeCodeForecaster:
                             blocked = [str(d).lower() for d in inp.get("blocked_domains") or []]
                             if not any("metaculus.com" in d for d in blocked):
                                 s["searches_without_block"] += 1
-                        elif name == "WebFetch":
+                        elif name in ("WebFetch", cc_code_tool.FETCH_FULL_NAME):
                             fetch = {"url": str(inp.get("url", ""))[:300], "ok": None}
+                            if name != "WebFetch":
+                                fetch["raw"] = True
                             fetch_of[str(b.get("id"))] = fetch
                             s["fetches"].append(fetch)
             elif kind == "user":
@@ -1388,6 +1464,12 @@ class ClaudeCodeForecaster:
                 result = e
         if init is not None:
             s["cli_version"] = init.get("claude_code_version")
+            if self.code_tool and s["mode"] == "agent":
+                # Whether the code server connected: "failed" means the agent
+                # ran without fetch_raw and run_python.
+                s["code_server"] = next((str(x.get("status")) for x in init.get("mcp_servers") or []
+                                         if isinstance(x, dict) and x.get("name") == cc_code_tool.SERVER_NAME),
+                                        "absent")
         if result is not None:
             s["turns"] = result.get("num_turns")
             s["cli_seconds"] = round((result.get("duration_ms") or 0) / 1000, 1)
@@ -1515,7 +1597,7 @@ class ClaudeCodeForecaster:
             if run["code"] not in (0, None):
                 logger.warning(f"{self.model}: the CLI answered but exited with code {run['code']}")
 
-            problems = _audit(init, set(self._tool_names(tools)))
+            problems = _audit(init, set(self._tool_names(tools)), code_tool=tools and self.code_tool)
             if problems:
                 raise RuntimeError("isolation check failed, answer discarded: " + "; ".join(problems))
             if s.get("models") and not any(m.startswith(self.api_model) for m in s["models"]):

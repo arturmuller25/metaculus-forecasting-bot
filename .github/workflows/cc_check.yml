@@ -11,6 +11,11 @@ on:
         description: "Forecaster specs, space separated (empty: the defaults in cc_check.py)"
         required: false
         default: ""
+      code_tool:
+        description: "Also check cc_code_tool.py: the Docker sandbox (no model call), one agent call that uses it, and the specs with CC_CODE_TOOL=1"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -36,8 +41,24 @@ jobs:
         # The same pinned version as forecast.yml.
         run: timeout 300 npm install -g @anthropic-ai/claude-code@2.1.325 && claude --version
 
+      - name: Check the code sandbox
+        # Fixed programs in the container, no model call: what the forecast
+        # workflow runs before the bot when CC_CODE_TOOL=1.
+        if: github.event.inputs.code_tool == 'true'
+        run: timeout 300 docker pull python:3.12-slim && uv run python cc_code_tool.py --selftest
+
+      - name: One agent call through the CLI with the code tools
+        # Checks that the CLI loads this server and no other, that the
+        # server's environment holds no token, and that run_python's result
+        # reaches the model. One small call on the subscription.
+        if: github.event.inputs.code_tool == 'true'
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: uv run python cc_code_tool.py --cli-check
+
       - name: Call each forecaster once
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           SPECS: ${{ github.event.inputs.specs }}
+          CC_CODE_TOOL: ${{ github.event.inputs.code_tool == 'true' && '1' || '' }}
         run: uv run python cc_check.py $SPECS

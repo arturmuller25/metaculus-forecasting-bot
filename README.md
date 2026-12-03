@@ -305,6 +305,7 @@ All optional; defaults live in `main.py`. See `.env.example`.
 | `CC_MAX_PARALLEL` | `4` | Claude Code CLI processes running at once |
 | `CC_NOT_BEFORE` | none | ISO time (UTC without an offset) before which no Claude Code call is made, e.g. the reset of the subscription's weekly limit |
 | `CC_MEMBER_TIME_LIMIT` | `240` | seconds a Claude Code member (`ENSEMBLE_MODELS`) has for one question before its fallback model answers; its CLI call is stopped 10 seconds earlier; a value that is not a number of seconds below 86400 seats the fallback model instead |
+| `CC_CODE_TOOL` | off | `1` gives the agent on the Claude Code CLI (`claudecode-agent/`, the stand-in once the API credit runs out included) the two tools of `cc_code_tool.py`: `fetch_raw` downloads a public file as it is and `run_python` computes on it in a Docker container with no network; the workflow checks the sandbox first (`--selftest`) and leaves the tools off for the run when it fails |
 | `CC_HOLD_FILE` | `logs/cc_hold.json` on GitHub Actions, none elsewhere | file through which a usage limit, billing to usage credits or a rejected credential stops the Claude Code calls of the later iterations of the run |
 | `PANEL_SHARE` | `1` | share of questions, chosen by post id, that get the gap-fill and supervisor experiments |
 | `EXTRA_MODES` | none | GitHub Actions repository variable: modes run with `--claude-only` after each scheduled iteration, e.g. `market_pulse` |
@@ -406,6 +407,7 @@ These spend API credits and publish nothing.
 | `claude_search.py` | Claude's web research through the Anthropic API, with the sources it found; the OpenRouter route is the fallback |
 | `agent_forecaster.py` | agentic forecaster on the Anthropic API (web search, page reading, code execution): a member with `AGENT_MEMBER=1`, or a shadow that runs after the forecasts are published with `SHADOW_MODELS=agent/claude-sonnet-5-5@xhigh` (at `high`, Sonnet 5.5 barely searched) |
 | `cc_forecaster.py` | forecaster on the Claude Code CLI and a Claude subscription: `claudecode/<model>@<effort>` (prompt only) and `claudecode-agent/<model>@<effort>` (web search and page reading), run as shadows after everything else or, with a fallback model, as a member |
+| `cc_code_tool.py` | MCP server the Claude Code agent gets with `CC_CODE_TOOL=1`: `fetch_raw` (one public http(s) file, checked to a public address, no login, size and time limits) and `run_python` (the program in a throwaway Docker container with no network, mount or host variable, the downloaded files in `data/`); `--selftest` checks the sandbox, `--cli-check` one real call |
 | `prompt_variants.py` | prompt variants for the Claude Code shadows (`<spec>+<variant>` in `SHADOW_MODELS`) |
 | `agent_test.py` | dry-run test of the agentic forecaster on recent questions |
 | `gap_fill.py` | second research pass that verifies the briefing against primary sources (a shadow experiment) |

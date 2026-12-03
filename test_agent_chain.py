@@ -46,7 +46,7 @@ CONFIG_NAMES = ("ENSEMBLE_MODELS", "ENSEMBLE", "AGENT_MEMBER", "AGENT_MEMBER_SPE
                 "MARKET_QUERY", "GAP_FILL", "SUPERVISOR", "RESEARCH_PROVIDERS", "FORECAST_MODEL", "RESEARCH_MODEL",
                 "PARSER_MODEL", "RUN_DEADLINE_S", "CC_MAX_PARALLEL", "PANEL_SHARE", "CC_MEMBER_TIME_LIMIT",
                 "CC_NOT_BEFORE", "CC_HOLD_FILE", "CLAUDE_BIN", "EXTRA_MODES", "RESOLUTION_FETCH", "MARKET_BASELINE",
-                "GITHUB_ACTIONS")
+                "CC_CODE_TOOL", "CC_CODE_TOOL_SELFTEST", "GITHUB_ACTIONS")
 SONNET, SOL = "openrouter/anthropic/claude-sonnet-5.5", "openrouter/openai/gpt-6.2-sol"
 API_AGENT, OPUS_AGENT = "agent/claude-sonnet-5-5@xhigh", "agent/claude-opus-5-5@xhigh"
 CC_SONNET_AGENT, CC_OPUS_AGENT = "claudecode-agent/claude-sonnet-5-5@xhigh", "claudecode-agent/claude-opus-5-5@xhigh"

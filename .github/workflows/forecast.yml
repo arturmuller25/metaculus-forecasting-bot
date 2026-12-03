@@ -89,6 +89,21 @@ jobs:
           timeout 300 npm install -g @anthropic-ai/claude-code@2.1.325 && claude --version \
             || echo "::warning::The Claude Code CLI was not installed; its forecasters are skipped in this run"
 
+      - name: Check the code sandbox of the Claude Code agent
+        # Only with the repository variable CC_CODE_TOOL=1 (cc_code_tool.py).
+        # Pulls the image the sandbox runs (the tool never pulls) and checks
+        # its isolation on this runner with fixed programs: no model call.
+        # When either fails, the agent runs without fetch_raw and run_python
+        # in this run (CC_CODE_TOOL_SELFTEST=fail), as with the variable off.
+        if: env.HAS_CLAUDE_CODE == 'true' && vars.CC_CODE_TOOL == '1'
+        run: |
+          if timeout 300 docker pull python:3.12-slim && timeout 300 uv run python cc_code_tool.py --selftest; then
+            echo "CC_CODE_TOOL_SELFTEST=pass" >> "$GITHUB_ENV"
+          else
+            echo "CC_CODE_TOOL_SELFTEST=fail" >> "$GITHUB_ENV"
+            echo "::warning::The code sandbox failed its selftest; the Claude Code agent runs without it in this run"
+          fi
+
       - name: Run the bot
         timeout-minutes: 340
         env:
@@ -173,6 +188,11 @@ jobs:
           # Seconds a Claude Code member has for a question before its
           # fallback model answers (empty: 240).
           CC_MEMBER_TIME_LIMIT: ${{ vars.CC_MEMBER_TIME_LIMIT }}
+          # "1" gives the agent on Claude Code cc_code_tool.py's fetch_raw (a
+          # public file as it is) and run_python (Python in a Docker
+          # container with no network); off by default. The step above sets
+          # CC_CODE_TOOL_SELFTEST, which keeps it off when the sandbox failed.
+          CC_CODE_TOOL: ${{ vars.CC_CODE_TOOL }}
           # Tournaments outside FutureEval, run Claude-only (Anthropic key),
           # comma-separated modes, e.g. "market_pulse,animal_futures".
           EXTRA_MODES: ${{ vars.EXTRA_MODES }}
