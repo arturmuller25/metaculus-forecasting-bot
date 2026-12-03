@@ -32,7 +32,11 @@ is 0.0). The board prints the count on every question read and on the
 verdict window (the questions published from the earliest day a row reads
 on, the only ones a verdict reads); with fewer than PROOF_SHARE of the window
 passing it gives no verdict: the rebuilt pool would not be measuring what
-production does. Every comparison uses only the questions that pass.
+production does. Every comparison uses only the questions that pass. On a
+question where AGENT_ALONE published the agent alone (bot.py), the agent's
+record is the only member one, so today rebuilds that, and the members left
+out (recorded as "benched") feed the variants that choose who answers
+(variants.py).
 
 The rule (livro_caixa.md, 5.5, data/resultados_2026-11-29; fixed on
 2026-11-29, before this board read any question):
@@ -203,6 +207,8 @@ def build_cases(rounds: list[str], records: dict) -> tuple[list[vs.Case], list[d
                 continue
             seen.add(row["post_id"])
             members, shadows, note = ls.pick_records(records.get(row["post_id"], {}), row["published_at"])
+            # With AGENT_ALONE the members left out of the published forecast.
+            benched = ls.pick_benched(records.get(row["post_id"], {}), note, row["published_at"])
             if not members:
                 skipped.append({"project": project, "post_id": row["post_id"], "type": row["type"],
                                 "skip": "no records", "why": note})
@@ -218,7 +224,8 @@ def build_cases(rounds: list[str], records: dict) -> tuple[list[vs.Case], list[d
                 project=project, row=row, question=question, integer=integer,
                 members={m: r["forecast"] for m, r in members.items()},
                 shadows={m: r["forecast"] for m, r in shadows.items()},
-                texts={m: r[vs.TEXT_KEY] for m, r in members.items() if r.get(vs.TEXT_KEY)},
+                benched={m: r["forecast"] for m, r in benched.items()},
+                texts={m: r[vs.TEXT_KEY] for m, r in {**members, **benched}.items() if r.get(vs.TEXT_KEY)},
             ))
     return cases, skipped, notes
 
@@ -232,7 +239,7 @@ async def score_case(case: vs.Case, chosen: tuple[vs.Variant, ...]) -> dict:
         "title": case.row.get("title", ""), "outcome": case.row["outcome"],
         "published_at": case.row["published_at"], "published_day": day_of(case.row["published_at"]),
         "open_day": opened[:10] if opened else day_of(case.row["published_at"]),
-        "members": sorted(case.members), "scores": {}, "values": {}, "unavailable": {}, "errors": {},
+        "members": sorted(case.members), "benched": sorted(case.benched), "scores": {}, "values": {}, "unavailable": {}, "errors": {},
     }
     for v in chosen:
         if case.group not in v.groups:

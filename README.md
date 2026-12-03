@@ -43,7 +43,15 @@ skipped):
    Anthropic API refuses the agent for credit, the same agent on the Claude
    Code CLI takes its seat for the rest of the run's iteration, on the bot
    maker's Claude subscription (`AGENT_FALLBACK`); the reserve covers the
-   seat when Claude Code cannot answer either. Binary
+   seat when Claude Code cannot answer either. With `AGENT_ALONE=1`, a
+   question whose agent answer comes from an Opus agent (on the API, or its
+   Claude Code stand-in in the agent form) is published from that answer
+   alone, by the same path as a single member, numeric CDF steps and market
+   blend included, and its comment says so. The other members and the
+   reserve are still asked: the members' answers are recorded with the role
+   `benched`, the reserve's as a shadow, so the pool keeps being scored
+   (`live_score.py`, `shadow_board.py`). When the agent fails, its answer
+   cannot be read or it is not Opus, the pool below is published. Binary
    probabilities are averaged in log-odds, multiple-choice probabilities are averaged per
    option, and numeric and discrete distributions are combined by the
    pointwise median of their CDFs (each model's percentiles are read by code
@@ -284,6 +292,7 @@ All optional; defaults live in `main.py`. See `.env.example`.
 | `AGENT_MEMBER` | off | `1` makes the agentic forecaster an ensemble member, run before publishing and pooled with the others (`AGENT_MEMBER_SPEC`, default `agent/claude-sonnet-5-5@xhigh`; needs `ANTHROPIC_API_KEY`); on in the tournament runs, never in `--claude-only` runs |
 | `AGENT_MEMBER_SPEC` | `agent/claude-sonnet-5-5@xhigh` | which agent takes that seat: `agent/<model>@<effort>` on the Anthropic API, or `claudecode-agent/<model>@<effort>` on the Claude Code CLI (needs the CLI and its credential instead of `ANTHROPIC_API_KEY`; without them there is no agent member and the reserve covers the seat) |
 | `AGENT_MEMBER_SPEC_FALL` | none (the same as `AGENT_MEMBER_SPEC`) | another agent for the questions of the Fall tournament (project 33121) alone, written like `AGENT_MEMBER_SPEC`, e.g. `agent/claude-opus-5-5@xhigh`; the other questions (MiniBench) keep `AGENT_MEMBER_SPEC`. The tournament is read from each question's projects; when this agent cannot run, the Fall questions get `AGENT_MEMBER_SPEC` |
+| `AGENT_ALONE` | off | `1` publishes the agent's forecast alone on a question where the agent that answered is Opus (`agent/` or `claudecode-agent/` with `opus` in the name); the other members are still asked and recorded as `benched`, the reserve as a shadow; with no answer from an Opus agent the members are pooled as usual; never in `--claude-only` runs |
 | `AGENT_FALLBACK` | on | when the Anthropic API refuses the agent member for credit, the agent on the Claude Code CLI answers in its seat, and later questions of the process go to it directly; `0` leaves the API agent alone (the reserve covers it) |
 | `AGENT_FALLBACK_SPEC` | `claudecode-agent/<model>@<effort>` of the API agent | which Claude Code forecaster stands in for the agent: `claudecode-agent/...` or `claudecode/...` |
 | `AGENT_FALLBACK_TIME_LIMIT` | `420` | seconds the stand-in has for one question, the wait for a CLI slot included, before the reserve covers the seat; its CLI call is stopped 10 seconds earlier, and every call still ends before `RUN_DEADLINE_S` |
@@ -410,11 +419,12 @@ These spend API credits and publish nothing.
 | `market_calibration.py` | walk-forward calibration of `market_query.py` on past dates of several series, without LLM calls |
 | `seats_replay.py` | scores ensembles of different sizes and aggregation rules from recorded replay answers, without new calls |
 | `live_score.py` | scores the recorded forecasts of production (members, the reserve, shadows) against the published pool on resolved questions, without model or API calls |
-| `variants.py` | the forecast each free variant (one standardization pass, the agent or Sonnet alone, the agent alone on numeric questions with B2's guards, other widenings, extremized binaries, the agent weighted 2 to 1, the agent alone on binaries when it opened the source) would publish, rebuilt from the member records with production's pooling and CDF code, and the mechanism each one acts on in each question group |
+| `variants.py` | the forecast each free variant (one standardization pass, the agent or Sonnet alone, the agent alone on numeric questions with B2's guards, other widenings, extremized binaries, the agent weighted 2 to 1, the agent alone on binaries when it opened the source, the members' pool where `AGENT_ALONE` published the agent alone) would publish, rebuilt from the member records with production's pooling and CDF code, and the mechanism each one acts on in each question group |
 | `shadow_board.py` | scores every variant of `variants.py` against the titular of each question group on resolved questions, offline, checks first that the rebuilt titular equals the published forecast, and proposes promote, keep or demote per variant and group by a skeptical posterior, one promotion per mechanism and per group (`--titular NAME[:GROUP,...]@DATE` names what production publishes; `test_shadow_board.py` tests it on synthetic records) |
 | `panel_score.py` | scores the offline panel experiments (the replayed agent, gap-fill, supervisor) against the pair |
 | `coverage_check.py` | lists recently closed questions the bot did not forecast (runs at the end of each Actions run); with `--open MINUTES`, the questions open now for longer than that without a forecast |
 | `watch.py` | the watch run by `watch.yml`: questions open without a forecast get an alert and, when no forecast run is in progress or queued, a new run |
+| `test_agent_alone.py` | offline checks of `AGENT_ALONE`, with doubles of every model: who is published and how each answer is recorded when the agent answers, fails, times out, cannot be parsed, is refused for credit or is not Opus; the publication path of each question type; and that `live_score.py` and `shadow_board.py` rebuild the published forecast from the new records (reads the cache of a prepared round, `logs/replay_r5` by default) |
 | `test_watch.py` | offline tests of the watch, with doubles of the Metaculus API and of `gh` |
 | `alerts.py` | opens a GitHub issue, assigned to the repository owner, when a run hides a problem: Anthropic credit exhausted, OpenRouter key low, a mode failing on every question, the Claude subscription's usage limit reached, the Claude Code credential rejected, questions closed without a forecast; and for the watch, questions open without a forecast and a forecast run past 330 minutes |
 | `.github/workflows/forecast.yml` | scheduled runs |

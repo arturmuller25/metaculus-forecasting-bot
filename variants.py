@@ -25,6 +25,17 @@ the shadow board (shadow_board.py) scores all of them on every resolved one.
                        width from the EWMA volatility known the day before the forecast
   extremize_by_content S2: the binary pool pushed out by content (events 1.5, numeric
                        thresholds 1.7, sports 0.7)
+  members_pool         with AGENT_ALONE, the pool of every member that answered, benched ones
+                       included, in place of the agent published alone; only on those questions
+
+AGENT_ALONE (bot.py) publishes an Opus agent's answer alone: its record is
+then the only "member" one and the members left out are recorded as
+"benched". `today` pools the member records, so it is what was published
+either way. The variants that choose who answers (the agent or Sonnet alone,
+B1, B2, P5) read every member that answered, benched ones included, and where
+they fall back to a pool it is that one; on questions before AGENT_ALONE
+nothing changes for them. The other variants change today's forecast, the
+agent alone where it was published alone.
 
 The math is production's own: live_score.pooled_values (the pool as
 published), forecast_replay.published_cdf (the numeric CDF, with the knobs
@@ -89,6 +100,10 @@ class Case:
     members: dict[str, object]  # model -> recorded forecast, the published pool's members
     shadows: dict[str, object] = field(default_factory=dict)  # the same run's shadows
     texts: dict[str, str] = field(default_factory=dict)  # model -> answer text, when the record has one
+    # Members that answered and were left out because the agent was published
+    # alone (AGENT_ALONE): recorded as "benched" (live_score.pick_benched).
+    # Last, so the fields before keep their places.
+    benched: dict[str, object] = field(default_factory=dict)
 
     @property
     def kind(self) -> str:
@@ -120,17 +135,25 @@ def is_agent(model: str) -> bool:
     return model.startswith(AGENT_PREFIXES)
 
 
+def answered(case: Case) -> dict[str, object]:
+    """
+    Every member that answered: the published ones and, when the agent was
+    published alone, the benched ones. Before AGENT_ALONE, the members.
+    """
+    return {**case.members, **case.benched}
+
+
 def agent_member(case: Case) -> str:
-    """The agent among the published members."""
-    found = [m for m in case.members if is_agent(m)]
+    """The agent among the members that answered."""
+    found = [m for m in answered(case) if is_agent(m)]
     if not found:
         raise Unavailable("the agent is not a member")
     return found[0]
 
 
 def sonnet_member(case: Case) -> str:
-    """The Claude Sonnet member (the briefing seat), whatever its version or route."""
-    found = [m for m in case.members if "claude-sonnet" in m and not is_agent(m)]
+    """The Claude Sonnet member (the briefing seat), whatever its version or route, benched or not."""
+    found = [m for m in answered(case) if "claude-sonnet" in m and not is_agent(m)]
     if not found:
         raise Unavailable("no Claude Sonnet member")
     return found[0]
@@ -146,7 +169,20 @@ async def _pool(case: Case, forecasts: list) -> list[float]:
 
 
 async def today(case: Case) -> list[float]:
+    # The member records are the published forecast's: the pool before
+    # AGENT_ALONE, and the agent alone on the questions it was published alone.
     return await _pool(case, list(case.members.values()))
+
+
+async def _answered_pool(case: Case) -> list[float]:
+    """The pool of every member that answered: today's pool before AGENT_ALONE."""
+    return await _pool(case, list(answered(case).values()))
+
+
+async def members_pool(case: Case) -> list[float]:
+    if not case.benched:
+        raise Unavailable("no member benched: the same forecast as today")
+    return await _answered_pool(case)
 
 
 async def one_pass(case: Case) -> list[float]:
@@ -157,7 +193,7 @@ async def one_pass(case: Case) -> list[float]:
 
 
 async def agent_alone(case: Case) -> list[float]:
-    return await _pool(case, [case.members[agent_member(case)]])
+    return await _pool(case, [answered(case)[agent_member(case)]])
 
 
 def b2_guarded(case: Case) -> bool:
@@ -178,12 +214,12 @@ async def agent_alone_numeric(case: Case) -> list[float]:
     # questions it was measured on: those with the agent as a member.
     agent = agent_member(case)
     if b2_guarded(case):
-        return await today(case)
-    return await _pool(case, [case.members[agent]])
+        return await _answered_pool(case)
+    return await _pool(case, [answered(case)[agent]])
 
 
 async def sonnet_alone(case: Case) -> list[float]:
-    return await _pool(case, [case.members[sonnet_member(case)]])
+    return await _pool(case, [answered(case)[sonnet_member(case)]])
 
 
 def widened(k: float) -> Callable[[Case], Awaitable[list[float]]]:
@@ -211,17 +247,18 @@ async def agent_weight_2(case: Case) -> list[float]:
     import forecast_replay as fr
 
     agent = agent_member(case)
-    models = list(case.members)
+    everyone = answered(case)
+    models = list(everyone)
     weights = [2 if m == agent else 1 for m in models]
     if case.kind in ("binary", "multiple_choice"):
         # Counting the agent twice in production's pool: the weighted mean in
         # log-odds (binary) or of the probabilities (multiple choice).
-        return await _pool(case, [case.members[m] for m, w in zip(models, weights) for _ in range(w)])
+        return await _pool(case, [everyone[m] for m, w in zip(models, weights) for _ in range(w)])
     # On numeric questions production pools by the pointwise median, which
     # with the agent counted twice would be the agent alone; the measure B1
     # used the weighted pointwise mean of the CDFs.
     cdf = await fr.published_cdf(
-        _points(case.members[m] for m in models), case.question, integer=case.integer, weights=weights
+        _points(everyone[m] for m in models), case.question, integer=case.integer, weights=weights
     )
     return [float(x) for x in cdf]
 
@@ -235,12 +272,13 @@ async def binary_conditional(case: Case) -> list[float]:
     text = case.texts.get(agent)
     if not text:
         raise Unavailable("no answer text in the agent's record")
-    a, s = float(case.members[agent]), float(case.members[sonnet])
+    everyone = answered(case)
+    a, s = float(everyone[agent]), float(everyone[sonnet])
     # The agent's first line names the resolution source and says whether it
     # opened it (agent_forecaster.py); exactly 50% is on neither side.
     if OPENED in first_line(text).lower() and (a - 0.5) * (s - 0.5) > 0:
-        return await _pool(case, [case.members[agent]])
-    return await today(case)
+        return await _pool(case, [everyone[agent]])
+    return await _answered_pool(case)
 
 
 # ---------------------------------------------------------------------------
@@ -431,5 +469,9 @@ VARIANTS = (
             "the close of one stock, ETF or index: our median, lognormal width from the EWMA volatility of the eve"),
     Variant("extremize_by_content", BOLDNESS, "free", 0.5, BINARY, "2026-12-03", extremize_by_content,
             "binary pool times 1.5 in log-odds (1.7 on numeric thresholds, 0.7 on sports)"),
+    # AGENT_ALONE (bot.py): where the agent was published alone, the pool it
+    # left. Unavailable elsewhere, where it would be today itself.
+    Variant("members_pool", MEMBER_MIX, "free", 1.0, GROUPS_ALL, "2026-12-03", members_pool,
+            "the pool of every member that answered, in place of the agent published alone"),
 )
 BY_NAME = {v.name: v for v in VARIANTS}

@@ -11,6 +11,13 @@ from the cache that `forecast_replay.py prepare` writes for a round.
   claude+agent  the agent in the other member's seat, beside Claude  read only
   sol56_3  pool of the published members and the GPT-5.6 Sol shadow  read only
   solo:<m> one published member alone in place of the pool          read only
+  pool     with AGENT_ALONE, the pool of every member that answered  read only
+           in place of the agent published alone
+
+Since AGENT_ALONE (bot.py), a question where an Opus agent answered is
+published from the agent's answer alone: its record is the only "member" one,
+so the base below is what was published, and the members left out are
+recorded as "benched" in the same window (pick_benched).
 
 Since 2026-11-15 the agent is a member beside Claude Sonnet 5.5 and GPT-6.1
 Sol is the reserve, recorded as a shadow on every question. For those
@@ -206,6 +213,21 @@ def pick_records(runs: dict[str, list[dict]], published_at: float) -> tuple[dict
     return members, shadows, best
 
 
+def pick_benched(runs: dict[str, list[dict]], run: str, published_at: float) -> dict[str, dict]:
+    """
+    The "benched" records of the run pick_records chose, in the members'
+    window: members that answered and were left out of the published forecast
+    because the agent was published alone (AGENT_ALONE, bot._ask_models). They
+    are written with the agent's member record, so the same window holds them.
+    """
+    benched: dict[str, dict] = {}
+    for r in runs.get(run, []):
+        if r["role"] == "benched" and published_at - BEFORE_S <= r["t"] <= published_at + AFTER_S:
+            if r["model"] not in benched or r["t"] > benched[r["model"]]["t"]:
+                benched[r["model"]] = r
+    return benched
+
+
 def load_round(folder: str) -> list[dict]:
     """Resolved single-question posts of a prepared round that the bot forecast."""
     import analyze_results as ar
@@ -295,9 +317,11 @@ async def score_round(project: str, folder: str, records: dict[int, dict[str, li
         if kind not in ("binary", "multiple_choice", "numeric", "discrete"):
             continue
         members, shadows, note = pick(records.get(row["post_id"], {}), row["published_at"])
+        benched = {m: r["forecast"] for m, r in
+                   pick_benched(records.get(row["post_id"], {}), note, row["published_at"]).items()}
         item = {"project": project, "post_id": row["post_id"], "type": kind, "group": group_of(kind),
                 "title": row["title"], "outcome": row["outcome"], "run": note, "members": sorted(members),
-                "shadows": sorted(shadows), "diffs": {}}
+                "benched": sorted(benched), "shadows": sorted(shadows), "diffs": {}}
         if not members:
             item["skip"] = note
             out.append(item)
@@ -328,6 +352,10 @@ async def score_round(project: str, folder: str, records: dict[int, dict[str, li
                 return
             (item["diffs"] if into is None else into)[key or name] = s - base
 
+        if benched:
+            # The agent was published alone: the pool it left, every member
+            # that answered, benched ones included.
+            await diff("pool", list(members.values()) + list(benched.values()))
         fed_gapfill = any(m.startswith("gapfill+") for m in shadows)
         if AGENT in shadows:
             await diff("agent3", list(members.values()) + [shadows[AGENT]])

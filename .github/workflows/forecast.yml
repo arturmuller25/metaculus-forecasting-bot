@@ -137,6 +137,10 @@ jobs:
           # Another agent for the Fall tournament's questions alone (empty:
           # the same agent everywhere).
           AGENT_MEMBER_SPEC_FALL: ${{ vars.AGENT_MEMBER_SPEC_FALL }}
+          # "1" publishes an Opus agent's forecast alone when it answers; the
+          # other members are still asked and recorded as "benched" (see
+          # bot.py). Never in the Claude-only modes.
+          AGENT_ALONE: ${{ vars.AGENT_ALONE }}
           # When the Anthropic API refuses the agent for credit, the agent on
           # Claude Code takes its seat ("0" turns it off; empty spec: the
           # same model and effort as claudecode-agent/; empty limit: 420).

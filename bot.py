@@ -164,6 +164,16 @@ def _agent_fields(name: str, role: str, text: str) -> dict | None:
     return {"source_opened": _source_opened(text)}
 
 
+def _publishes_alone(name: str) -> bool:
+    """
+    Whether the forecaster that answered in the agent's seat is one AGENT_ALONE
+    publishes alone: an agent (on the API, or its Claude Code stand-in in the
+    agent form) on an Opus model. The evidence was the Opus agent; a Sonnet
+    agent, or a stand-in that only reads the briefing, keeps the pool.
+    """
+    return name.startswith(_AGENT_NAMES) and "opus" in name.lower()
+
+
 _PROBABILITY_LINE = re.compile(
     r"^[ \t>*_-]*Probability[ \t*_]*:[ \t*_]*(\d{1,3}(?:\.\d+)?)[ \t]*%", re.IGNORECASE | re.MULTILINE
 )
@@ -373,6 +383,8 @@ class ForecasterBot(ForecastBot):
         shadows: list[tuple[str, GeneralLlm]] | None = None,
         cc_shadows: list[tuple[str, Any]] | None = None,
         reserve: tuple[str, GeneralLlm] | None = None,
+        agent_seat: Any = None,
+        agent_alone: bool = False,
         packet_llm: GeneralLlm | None = None,
         market_llm: GeneralLlm | None = None,
         gap_agent: Any = None,
@@ -475,6 +487,15 @@ class ForecasterBot(ForecastBot):
         self._reserve = reserve
         if reserve is not None:
             logger.info(f"Reserve forecaster (pooled only when a member is missing): {reserve[0]}")
+        # The agent's seat among the members (main.py) and AGENT_ALONE: when
+        # the agent that answers a question is Opus, its forecast is published
+        # alone, and the other members' answers are recorded as "benched"
+        # (_ask_models).
+        self._agent_seat = agent_seat
+        self._agent_alone = agent_alone and agent_seat is not None
+        if self._agent_alone:
+            logger.info("Agent alone (AGENT_ALONE=1): an Opus agent that answers is published alone; "
+                        "the other members are asked and recorded as benched, never pooled")
 
         # Research providers used in addition to the primary research model,
         # detected from the keys present or forced with RESEARCH_PROVIDERS.
@@ -806,13 +827,24 @@ class ForecasterBot(ForecastBot):
         recorded. `research` is the research text inside the prompt, kept for
         the Claude Code shadows that change the prompt (prompt_variants.py).
 
+        With AGENT_ALONE (main.py), when the forecaster that answered in the
+        agent's seat is an Opus agent (_publishes_alone), only its answer is
+        returned, so the question takes the one-member path of publication,
+        with a first line saying so; the other members' answers are recorded
+        as "benched" and the reserve's as a shadow, as always. When the agent
+        fails, its answer cannot be parsed or it is not Opus, the pool is
+        published and recorded as before; only the members' records wait for
+        the last answer.
+
         The ensemble mixes model families on purpose: in a controlled test on
         202 tournament questions (Schneider and Schramm, 2025), different
         models improved Brier from 0.162 to 0.153, while repeating one model
         did not help.
         """
         members = []
+        agent_at = None  # the agent seat's place among this question's members
         for llm in self._ensemble:
+            seat = llm
             # A seat whose forecaster depends on the question's tournament
             # (main._SeatByTournament) names the one for this question; None
             # leaves the seat empty here.
@@ -821,12 +853,18 @@ class ForecasterBot(ForecastBot):
                 llm = pick(question)
                 if llm is None:
                     continue
+            if seat is self._agent_seat:
+                agent_at = len(members)
             # record_name keeps one name per forecaster across roles: the agent
             # is "agent/<model>@<effort>" as a member and as a shadow.
             members.append((getattr(llm, "record_name", llm.model), llm))
         if not members:
             default = self.get_llm("default", "llm")
             members = [(default.model, default)]
+        # With AGENT_ALONE the members' records wait for every answer: whether
+        # each one was pooled ("member") or sat out ("benched") is known only
+        # once the agent has answered or failed.
+        alone_on = self._agent_alone and agent_at is not None
 
         async def ask(name: str, llm: GeneralLlm, role: str) -> tuple[str, Any, str] | None:
             try:
@@ -846,7 +884,7 @@ class ForecasterBot(ForecastBot):
                 logger.warning(f"{name} ({role}): answer could not be parsed")
                 self.model_failures[f"{name} ({role})"] = self.model_failures.get(f"{name} ({role})", 0) + 1
                 return None
-            if role != "reserve":
+            if role != "reserve" and not (alone_on and role == "member"):
                 _record(question, name, role, prediction, _agent_fields(name, role, text))
             return name, prediction, text
 
@@ -865,7 +903,32 @@ class ForecasterBot(ForecastBot):
         )
         answers = [r for r in results[: len(members)] if r is not None]
         spare = results[len(members)] if reserve else None
-        if spare is not None:
+        alone = None
+        if alone_on:
+            agent = results[agent_at]
+            if agent is not None and _publishes_alone(agent[0]):
+                alone = agent
+            for r in answers:
+                role = "member" if alone is None or r is alone else "benched"
+                _record(question, r[0], role, r[1], _agent_fields(r[0], role, r[2]))
+        if alone is not None:
+            if spare is not None:
+                _record(question, spare[0], "shadow", spare[1])
+            benched = [r for r in answers if r is not alone]
+            logger.info(
+                f"{question.page_url}: agent alone, {alone[0]} published by itself"
+                + (f"; benched (recorded, not pooled): {', '.join(f'{n} {_short(p)}' for n, p, _ in benched)}"
+                   if benched else "; no other member answered")
+                + (f"; reserve {spare[0]} recorded as a shadow" if spare is not None else "")
+            )
+            header = (
+                f"Published: the forecast of the agent {alone[0]} alone (AGENT_ALONE). "
+                + (f"The other members answered and were recorded, not pooled: "
+                   f"{'; '.join(f'{n} {_short(p)}' for n, p, _ in benched)}." if benched
+                   else "No other member answered.")
+            )
+            answers = [(alone[0], alone[1], f"{header}\n\n{alone[2]}")]
+        elif spare is not None:
             _record(question, spare[0], "shadow", spare[1])
             if len(answers) < 2:
                 missing = [name for (name, _), r in zip(members, results) if r is None] or ["a second member"]

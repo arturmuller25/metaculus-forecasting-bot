@@ -656,6 +656,19 @@ def build_bot(publish: bool, samples: int) -> ForecasterBot:
         if agent_member is not None:
             ensemble.append(agent_member)
 
+    # AGENT_ALONE=1 publishes the agent's forecast alone on a question where
+    # the agent that answered is Opus (bot._ask_models): on the 33 resolved
+    # questions of MiniBench round 5 the Opus agent on Claude Code, recorded
+    # as a shadow, scored +3.28 points per question alone over the pool of
+    # Sonnet 5.5 and that agent (90% interval +0.98 to +5.73); a Sonnet agent
+    # alone showed no such gain (+1.04, -1.72 to +3.77). The
+    # other members and the reserve are still asked and recorded, the members
+    # as "benched", so the pool keeps being scored. The Claude-only runs set
+    # it to 0 and have no agent.
+    agent_alone = os.getenv("AGENT_ALONE", "").strip() == "1"
+    if agent_alone and agent_member is None:
+        logger.warning("AGENT_ALONE=1 without an agent member in this run: every question is pooled as usual")
+
     reserve = None
     reserve_model = os.getenv("RESERVE_MODEL", "").strip()
     if ensemble and reserve_model and reserve_model not in _members:
@@ -756,6 +769,8 @@ def build_bot(publish: bool, samples: int) -> ForecasterBot:
         shadows=shadows,
         cc_shadows=cc_shadows,
         reserve=reserve,
+        agent_seat=agent_member,
+        agent_alone=agent_alone and agent_member is not None,
         packet_llm=packet_llm,
         market_llm=market_llm,
         gap_agent=gap_agent,
@@ -1138,6 +1153,9 @@ CLAUDE_ONLY = {
     # The agent as a member was measured on FutureEval and MiniBench only, and
     # the reserve would call the OpenRouter key.
     "AGENT_MEMBER": "0",
+    # No agent, so nothing to publish alone; set anyway so the variable of
+    # the tournament runs can never reach these.
+    "AGENT_ALONE": "0",
     "RESERVE_MODEL": "",
     "DIRECT_ANTHROPIC": "1",
     "ANTHROPIC_FALLBACK": "0",
