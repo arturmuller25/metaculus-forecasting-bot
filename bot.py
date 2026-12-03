@@ -40,6 +40,7 @@ from forecasting_tools import (
     clean_indents,
     structure_output,
 )
+from forecasting_tools.data_models.forecast_report import ResearchWithPredictions
 
 import anthropic_credit
 import claude_search
@@ -476,6 +477,10 @@ class ForecasterBot(ForecastBot):
             logger.info(f"Claude Code shadows (recorded only, run last): {', '.join(n for n, _ in self._cc_shadows)}")
         # Failed or unparsable answers per model in this run, reported by main.py.
         self.model_failures: dict[str, int] = {}
+        # Question id -> reason ("insurance", "open_baseline"), set by main.py
+        # on Market Pulse: those get the market baseline alone, with no
+        # research and no model (_research_and_make_predictions).
+        self.baseline_only: dict[Any, str] = {}
         if self._shadows:
             logger.info(f"Shadow models (recorded only): {', '.join(n for n, _ in self._shadows)}")
 
@@ -1611,20 +1616,71 @@ class ForecasterBot(ForecastBot):
         logger.info(f"{question.page_url}: {summary}")
         return ReasonedPrediction(prediction_value=combined, reasoning=f"{note}{summary}\n\n{details}")
 
-    async def _market_baseline_alone(self, question: NumericQuestion) -> ReasonedPrediction | None:
+    async def _research_and_make_predictions(self, question: MetaculusQuestion):
         """
-        The statistical baseline alone, for a market-series question on which
-        every model failed; None when the question has no baseline, so the
-        failure stands. The baseline needs no model. On 2026-11-08 the
-        Anthropic credit was gone, the last refresh before Market Pulse's
-        Nov 9 - Nov 20 window failed on every question, and the forecasts of
-        11-02 stood at the spot time. Recomputed with closes through 11-06,
-        the baseline alone would have scored 68 to 91 points more on the four
-        worst of the seven (Nvidia twice, gold, VIX) and 3 to 7 less on the
-        other three. MARKET_BASELINE_ALONE=0, or MARKET_BASELINE_WEIGHT=0,
-        turns it off.
+        The library's research then forecast, except on the questions main.py
+        put in `baseline_only` (Market Pulse, main._due_reason): there the
+        statistical baseline alone is published, with no research and no
+        model, so it spends no credit. "insurance" marks a question whose
+        forecast predates the latest market close: only the forecast standing
+        at the spot time scores, and the baseline on the latest close beats a
+        stale one should the final refresh with the models fail or not run.
+        "open_baseline" marks a question's first forecast, which never scores
+        once the final refresh runs. When the baseline is not usable, an
+        insurance publishes nothing (the standing forecast stays) and an
+        opening goes to the models as before.
         """
-        if (os.getenv("MARKET_BASELINE_ALONE") or "1").strip() == "0" or _env_float("MARKET_BASELINE_WEIGHT", 0.8) <= 0:
+        reason = getattr(self, "baseline_only", {}).get(question.id_of_question)
+        if reason:
+            prediction = None
+            if isinstance(question, NumericQuestion):  # discrete questions included
+                prediction = await self._market_baseline_alone(question, reason=reason)
+            if prediction is not None:
+                note = "No research and no model: the statistical baseline from market data alone."
+                return ResearchWithPredictions(
+                    research_report=note,
+                    summary_report=note,
+                    errors=[],
+                    predictions=[prediction] * max(1, getattr(self, "predictions_per_research_report", 1)),
+                )
+            if reason != "open_baseline":
+                raise RuntimeError(f"market baseline not usable for the {reason} forecast; the standing forecast stays")
+            logger.warning(f"{question.page_url}: opening baseline not usable; the models forecast it")
+        return await super()._research_and_make_predictions(question)
+
+    # The comment's first line for each way the baseline is published alone.
+    _BASELINE_ALONE_NOTES = {
+        "fallback": "Published as the statistical baseline from market data alone: no model answered.",
+        "insurance": (
+            "Published as the statistical baseline from market data alone, refreshed after the latest market"
+            " close with no model asked: only the forecast standing at the spot time scores, and this keeps it"
+            " on the latest close should the final refresh with the models fail."
+        ),
+        "open_baseline": (
+            "Opening forecast: the statistical baseline from market data alone, with no model asked. Only the"
+            " forecast standing at the spot time scores; the models are asked in the final hours before it."
+        ),
+    }
+
+    async def _market_baseline_alone(self, question: NumericQuestion, reason: str = "fallback") -> ReasonedPrediction | None:
+        """
+        The statistical baseline alone; None when the question has no
+        baseline or it is not usable. The baseline needs no model. Reasons:
+        "fallback", a market-series question on which every model failed (the
+        failure then stands when this returns None); "insurance" and
+        "open_baseline", published without asking any model
+        (_research_and_make_predictions). On 2026-11-08 the Anthropic credit
+        was gone, the last refresh before Market Pulse's Nov 9 - Nov 20
+        window failed on every question, and the forecasts of 11-02 stood at
+        the spot time. Recomputed with closes through 11-06, the baseline
+        alone would have scored 68 to 91 points more on the four worst of the
+        seven (Nvidia twice, gold, VIX) and 3 to 7 less on the other three.
+        MARKET_BASELINE_ALONE=0 turns the fallback off; MARKET_BASELINE_WEIGHT=0
+        turns every use off.
+        """
+        if _env_float("MARKET_BASELINE_WEIGHT", 0.8) <= 0:
+            return None
+        if reason == "fallback" and (os.getenv("MARKET_BASELINE_ALONE") or "1").strip() == "0":
             return None
         try:
             baseline = await asyncio.to_thread(market_baseline_of, question)
@@ -1638,12 +1694,12 @@ class ForecasterBot(ForecastBot):
             logger.warning(f"Market baseline alone not usable for {question.page_url}: {type(exc).__name__}: "
                            f"{str(exc)[:200]}")
             return None
-        logger.warning(f"{question.page_url}: every model failed; publishing the market baseline alone")
-        return ReasonedPrediction(
-            prediction_value=distribution,
-            reasoning="Published as the statistical baseline from market data alone: no model answered.\n\n"
-            + baseline.render(),
-        )
+        if reason == "fallback":
+            logger.warning(f"{question.page_url}: every model failed; publishing the market baseline alone")
+        else:
+            logger.info(f"{question.page_url}: publishing the market baseline alone ({reason}, no model asked)")
+        note = self._BASELINE_ALONE_NOTES.get(reason, self._BASELINE_ALONE_NOTES["fallback"])
+        return ReasonedPrediction(prediction_value=distribution, reasoning=f"{note}\n\n{baseline.render()}")
 
     async def _record_implied_vol(self, question: NumericQuestion) -> None:
         """

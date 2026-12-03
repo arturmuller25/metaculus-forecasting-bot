@@ -481,7 +481,7 @@ async def volatility_width(case: Case) -> list[float]:
         raise Unavailable(f"{symbol}: {len(closes)} closes before the forecast")
     moves = [math.log(b / a) for a, b in zip(closes, closes[1:])]
     sigma = float(mb._ewma_vol(np.array(moves))[-1])
-    h = mb._trading_days(as_of, target_day(case))  # weekdays; exchange holidays ignored
+    h = mb._trading_days(as_of, target_day(case))  # NYSE trading days
     if h < 1:
         raise Unavailable("target day not after the forecast")
     m = _median_of(await today(case), case.question)

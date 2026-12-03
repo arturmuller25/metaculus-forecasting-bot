@@ -889,33 +889,173 @@ REFRESH_DAYS = float(os.getenv("REFRESH_DAYS", "") or 14)
 REFRESH_FINAL_HOURS = float(os.getenv("REFRESH_FINAL_HOURS", "") or 12)
 
 
-def _due(question, spot: bool = False) -> bool:
-    """
-    Whether a question should be forecast now. A new question always is.
-    Where only the forecast at the close counts (spot=True): once more in the
-    last REFRESH_FINAL_HOURS hours, and nothing in between, since a forecast
-    that is replaced before the close scores nothing (until 2026-11-14 each
-    Market Pulse question was forecast about five times, on a credit that ran
-    out). Elsewhere: a forecast older than REFRESH_DAYS, or older than 12
-    hours within 2 days of the close.
-    """
-    from datetime import datetime, timezone
+# Reasons from _due_reason whose forecast is the statistical baseline alone,
+# with no research and no model (bot._research_and_make_predictions).
+BASELINE_ONLY_REASONS = ("open_baseline", "insurance")
 
+
+def _baseline_switch(name: str) -> bool:
+    """A Market Pulse baseline-only switch: on unless set to 0, and off whenever MARKET_BASELINE_WEIGHT=0 turns the baseline off."""
+    if (os.getenv(name) or "1").strip() == "0":
+        return False
+    return float((os.getenv("MARKET_BASELINE_WEIGHT") or "").strip() or 0.8) > 0
+
+
+def _spot_time(question):
+    """
+    The moment a spot-scored question is scored: the API's
+    spot_scoring_time, which the library does not read, else the close.
+    They usually match, but not always: the high-yield subquestion 47055
+    (Dec 7 - Dec 18, wider range) closes on 12-07 04:00 UTC and is scored on
+    12-04 13:00 UTC, so a final refresh timed on the close would come after
+    its spot.
+    """
+    try:
+        raw = (question.api_json or {}).get("question", {}).get("spot_scoring_time")
+        if raw:
+            return _api_time(raw)
+    except Exception:  # noqa: BLE001 - fall back to the close
+        pass
+    return question.close_time
+
+
+# Series (source, symbol) that could not be read in this process. A failed
+# Yahoo read retries for about 30 seconds and a failed FRED read up to 85,
+# and every question is planned before any is forecast, so the final
+# refresh would wait behind each retry: the insurance skips those series for
+# the rest of the run and tries again in the next one.
+_UNREADABLE: set = set()
+
+
+def _latest_close(question, now):
+    """market_baseline.latest_close, or None (no insurance this run) when the data cannot be read."""
+    import market_baseline
+
+    spec = market_baseline.spec_for_question(question)
+    if spec is None:
+        return None
+    for source, symbol, _ in spec.series:
+        if (source, symbol) in _UNREADABLE:
+            return None
+        try:
+            market_baseline.bars_for(source, symbol)  # read once, then cached in the process
+        except Exception as exc:  # noqa: BLE001 - the insurance waits for the next run
+            _UNREADABLE.add((source, symbol))
+            logger.warning(f"Market series {symbol} not read; no insurance on it this run: "
+                           f"{type(exc).__name__}: {str(exc)[:200]}")
+            return None
+    try:
+        return market_baseline.latest_close(question, now)
+    except Exception as exc:  # noqa: BLE001 - the insurance waits for the next run
+        logger.warning(f"Latest market close not read for {question.page_url}: {type(exc).__name__}: {str(exc)[:200]}")
+        return None
+
+
+def _due_reason(question, spot: bool = False, now=None, latest_close=None) -> str | None:
+    """
+    Why a question should be forecast now, or None. A question with no
+    forecast of ours is "new".
+
+    Where only the forecast standing at the spot time counts (spot=True,
+    Market Pulse), with the spot from _spot_time, nothing is due once the
+    spot has passed, and:
+    - "final": the refresh with the models, once in the last
+      REFRESH_FINAL_HOURS before the spot, when no forecast of ours was made
+      inside that span yet. Nothing else is asked of the models, since a
+      forecast that is replaced before the spot scores nothing (until
+      2026-11-14 each question was forecast about five times, on a credit
+      that ran out).
+    - "insurance" (MP_BASELINE_INSURANCE, on by default): the latest market
+      close (`latest_close`, a callable taking no argument; by default
+      market_baseline.latest_close) came after our last forecast and before
+      the spot. The baseline alone is then published on that close, with no
+      model: on 2026-11-08 the final refresh failed for lack of credit and a
+      forecast a week old stood at the spot, and in the replay of 2026-12-03
+      a forecast five sessions old cost 10.7 points per question on the
+      10-year yield and 10.0 on the high-yield spread. Since the trigger is
+      a close later than our last forecast, it publishes once per close and
+      never over a forecast made after it. The final, when due, comes first.
+    - "open_baseline" (MP_OPEN_BASELINE_ONLY, on by default): a new question
+      the baseline covers, opening before the final span, gets the baseline
+      alone, since an opening forecast never scores once the final runs; the
+      credit is kept for the final.
+    Elsewhere ("refresh"): a forecast older than REFRESH_DAYS, or older than
+    12 hours within 2 days of the close.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    import market_baseline
+
+    now = now or datetime.now(timezone.utc)
     try:
         last = question.timestamp_of_my_last_forecast
     except ValueError:
         last = None
+    if not spot:
+        if last is None:
+            return "new"
+        age_hours = (now - last).total_seconds() / 3600
+        close = question.close_time
+        to_close = (close - now).total_seconds() / 3600 if close is not None else None
+        if to_close is not None and to_close <= 48:
+            return "refresh" if age_hours > 12 else None
+        return "refresh" if age_hours > REFRESH_DAYS * 24 else None
+
+    spot_at = _spot_time(question)
+    if spot_at is not None and spot_at <= now:
+        return None  # scored already: nothing published now counts
+    final_from = spot_at - timedelta(hours=REFRESH_FINAL_HOURS) if spot_at is not None else None
+    in_final = final_from is not None and now >= final_from
+    covered = market_baseline.spec_for_question(question) is not None
     if last is None:
-        return True
-    now = datetime.now(timezone.utc)
-    age_hours = (now - last).total_seconds() / 3600
-    close = question.close_time
-    to_close = (close - now).total_seconds() / 3600 if close is not None else None
-    if spot:
-        return to_close is not None and to_close <= REFRESH_FINAL_HOURS and age_hours > REFRESH_FINAL_HOURS
-    if to_close is not None and to_close <= 48:
-        return age_hours > 12
-    return age_hours > REFRESH_DAYS * 24
+        if covered and not in_final and _baseline_switch("MP_OPEN_BASELINE_ONLY"):
+            return "open_baseline"
+        return "new"
+    # The final span is measured from its start, not from now: a forecast
+    # made just before it (an insurance after a close) must not hold the
+    # final back.
+    if in_final and last < final_from:
+        return "final"
+    if covered and _baseline_switch("MP_BASELINE_INSURANCE"):
+        closed = latest_close() if latest_close is not None else _latest_close(question, now)
+        if closed is not None and last < closed and (spot_at is None or closed < spot_at):
+            return "insurance"
+    return None
+
+
+def _due(question, spot: bool = False) -> bool:
+    """Whether a question should be forecast now (_due_reason)."""
+    return _due_reason(question, spot) is not None
+
+
+def _plan_due(questions: list, spot: bool, cap: int, now=None) -> tuple[list, dict]:
+    """
+    The questions to forecast this run and, by question id, the reason of
+    those whose forecast is the baseline alone (bot.baseline_only). Those
+    forecast by the models come soonest spot first, at most `cap` of them,
+    so a first pass over a whole tournament spreads over several runs. The
+    baseline-only ones are all taken: they take seconds and no credit, and
+    a cap shared with the models could leave a stale forecast standing.
+    """
+    from datetime import datetime, timezone
+
+    now = now or datetime.now(timezone.utc)
+    models, alone = [], []
+    for q in questions:
+        reason = _due_reason(q, spot=spot, now=now)
+        if reason in BASELINE_ONLY_REASONS:
+            alone.append((q, reason))
+        elif reason:
+            models.append(q)
+
+    def soonest(q) -> float:
+        moment = _spot_time(q) if spot else q.close_time
+        return moment.timestamp() if moment else float("inf")
+
+    models.sort(key=soonest)
+    alone.sort(key=lambda pair: soonest(pair[0]))
+    chosen = models[:cap] + [q for q, _ in alone]
+    return chosen, {q.id_of_question: reason for q, reason in alone}
 
 
 # Listings asked for when a tournament is listed by schedule: the one the
@@ -1196,19 +1336,20 @@ async def run(mode: str, publish: bool, samples: int, limit: int | None) -> list
     with MonetaryCostManager(hard_limit=MAX_COST_PER_RUN) as cost:
         if mode in REFRESHED_MODES and limit is None:
             # Tournaments open to humans allow updates: forecast new questions
-            # and refresh old forecasts (see _due).
+            # and refresh old forecasts (see _due_reason).
             open_questions = []
             for tid in targets[mode]:
                 listed = client.get_all_open_questions_from_tournament(tid)
                 open_questions += _add_open_by_time(listed, client, tid)
-            due = [q for q in open_questions if _due(q, spot=mode in SPOT_SCORED_MODES)]
-            # Soonest close first, and a cap per run, so a first pass over a
-            # whole tournament spreads over several iterations instead of
-            # holding up the next FutureEval check.
-            due.sort(key=lambda q: q.close_time.timestamp() if q.close_time else float("inf"))
+            # Soonest close first, and a cap per run on the model forecasts,
+            # so a first pass over a whole tournament spreads over several
+            # iterations instead of holding up the next FutureEval check.
             cap = int((os.getenv("REFRESH_MAX_PER_RUN") or "").strip() or 8)
-            print(f"{len(due)} of {len(open_questions)} open questions due for a forecast; doing up to {cap}\n")
-            due = due[:cap]
+            due, bot.baseline_only = _plan_due(open_questions, spot=mode in SPOT_SCORED_MODES, cap=cap)
+            print(
+                f"{len(due)} of {len(open_questions)} open questions to forecast now (models capped at {cap}); "
+                f"{len(bot.baseline_only)} with the market baseline alone\n"
+            )
             bot.skip_previously_forecasted_questions = False
             reports = await bot.forecast_questions(due, return_exceptions=True) if due else []
         elif limit is None:

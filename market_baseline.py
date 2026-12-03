@@ -298,11 +298,93 @@ def spec_for(title: str, label: str, year: int) -> Spec | None:
 # ---------------------------------------------------------------------------
 
 
+def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
+    """The n-th `weekday` (Monday = 0) of a month; n = -1 is the last one."""
+    if n > 0:
+        first = date(year, month, 1)
+        return first + timedelta(days=(weekday - first.weekday()) % 7 + 7 * (n - 1))
+    last = date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)
+    return last - timedelta(days=(last.weekday() - weekday) % 7)
+
+
+def _easter(year: int) -> date:
+    """Western Easter Sunday (the anonymous Gregorian computus)."""
+    a, b, c = year % 19, year // 100, year % 100
+    d, e = b // 4, b % 4
+    g = (8 * b + 13) // 25
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 19 * l) // 433
+    month = (h + l - 7 * m + 90) // 25
+    return date(year, month, (h + l - 7 * m + 33 * month + 19) % 32)
+
+
+def _observed(day: date) -> date:
+    """NYSE rule for a fixed-date holiday on a weekend: Saturday moves to Friday, Sunday to Monday."""
+    if day.weekday() == 5:
+        return day - timedelta(days=1)
+    if day.weekday() == 6:
+        return day + timedelta(days=1)
+    return day
+
+
+_HOLIDAYS: dict[int, tuple[date, ...]] = {}
+
+
+def nyse_holidays(year: int) -> tuple[date, ...]:
+    """
+    Full-day NYSE closures of a year, from the exchange's standing rules, so
+    no calendar package is needed. Without them a holiday window counted
+    one or two trading days too many: the analysis of 2026-12-03 found the
+    windows over Thanksgiving, Christmas and New Year 5% to 12% wider than
+    they should be. One-off closures (a national day of mourning) are not
+    rules and are left out; early closes are full trading days.
+    """
+    if year in _HOLIDAYS:
+        return _HOLIDAYS[year]
+    days = [
+        _nth_weekday(year, 1, 0, 3),  # Martin Luther King Jr. Day
+        _nth_weekday(year, 2, 0, 3),  # Washington's Birthday
+        _easter(year) - timedelta(days=2),  # Good Friday
+        _nth_weekday(year, 5, 0, -1),  # Memorial Day
+        _observed(date(year, 7, 4)),  # Independence Day
+        _nth_weekday(year, 9, 0, 1),  # Labor Day
+        _nth_weekday(year, 11, 3, 4),  # Thanksgiving
+        _observed(date(year, 12, 25)),  # Christmas
+    ]
+    # New Year's Day on a Saturday is not moved back to Dec 31: the NYSE
+    # keeps the last session of the year open.
+    new_year = date(year, 1, 1)
+    if new_year.weekday() != 5:
+        days.append(_observed(new_year))
+    if year >= 2022:  # Juneteenth, a market holiday since 2022
+        days.append(_observed(date(year, 6, 19)))
+    _HOLIDAYS[year] = tuple(sorted(days))
+    return _HOLIDAYS[year]
+
+
 def _trading_days(a: date, b: date) -> int:
-    """Weekdays after a, up to and including b (US holidays ignored)."""
+    """NYSE trading days after a, up to and including b (weekdays less the exchange's holidays)."""
     if b <= a:
         return 0
-    return int(np.busday_count(a + timedelta(days=1), b + timedelta(days=1)))
+    holidays = [d for y in range(a.year, b.year + 1) for d in nyse_holidays(y)]
+    return int(np.busday_count(a + timedelta(days=1), b + timedelta(days=1), holidays=holidays))
+
+
+def _new_york_dst(day: date) -> bool:
+    """US daylight saving time at 17:00 on `day`: from the second Sunday of March to the first Sunday of November."""
+    return _nth_weekday(day.year, 3, 6, 2) <= day < _nth_weekday(day.year, 11, 6, 1)
+
+
+def close_moment(day: date) -> datetime:
+    """
+    17:00 New York on `day`, in UTC: by then every series a Market Pulse
+    question reads has closed that day (stocks and the VIX by 16:15, the
+    CME futures at 17:00), so a forecast made later had the day's close.
+    """
+    hour = 21 if _new_york_dst(day) else 22
+    return datetime(day.year, day.month, day.day, hour, tzinfo=timezone.utc)
 
 
 def _ewma_vol(moves: np.ndarray) -> np.ndarray:
@@ -438,15 +520,44 @@ def baseline_for_question(question) -> Baseline | None:
     cached in the process, so the research step and the forecast step share
     one download.
     """
+    spec = spec_for_question(question)
+    if spec is None:
+        return None
+    return compute(spec, datetime.now(timezone.utc).date())
+
+
+def spec_for_question(question) -> Spec | None:
+    """The market series and window of a bot question, or None; reads only its title (no download)."""
     text = getattr(question, "question_text", "") or ""
     match = _WINDOW.search(text)
     if not match:
         return None
     close = getattr(question, "close_time", None) or datetime.now(timezone.utc)
-    spec = spec_for(text, match.group(0).strip(), close.year)
+    return spec_for(text, match.group(0).strip(), close.year)
+
+
+def latest_close(question, now: datetime | None = None) -> datetime | None:
+    """
+    When the latest market close the baseline of a question can read
+    happened (close_moment of its day), or None when the question is not a
+    market series. A bar counts only once its day's close has passed: the
+    Yahoo chart carries the session in progress as its last bar. For a gap
+    between two series, the latest day both have, as in compute. Downloads
+    the series (cached in the process); a download failure raises.
+
+    FRED posts a day's value a day or more after that close, so a forecast
+    made in between is taken to have seen it: on the high-yield spread the
+    forecast standing at the spot can then be one close behind.
+    """
+    spec = spec_for_question(question)
     if spec is None:
         return None
-    return compute(spec, datetime.now(timezone.utc).date())
+    now = now or datetime.now(timezone.utc)
+    days: set[date] | None = None
+    for source, symbol, _ in spec.series:
+        done = {b.day for b in bars_for(source, symbol) if close_moment(b.day) <= now}
+        days = done if days is None else days & done
+    return close_moment(max(days)) if days else None
 
 
 def block_for_question(question) -> str:
