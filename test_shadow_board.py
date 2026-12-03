@@ -349,6 +349,29 @@ def test_binary_conditional():
     assert run(vs.binary_conditional(c)) == run(vs.today(c))  # only the first line counts
 
 
+def test_shadows_of_1203_audit_and_gjp():
+    c = case_of(post(40, "binary", "yes", "2026-12-04", T0), {AGENT: 0.97})
+    q = run(vs.BY_NAME["shrink_0.85"].build(c))[1]
+    assert abs(logit(q) - 0.85 * logit(0.97)) < 1e-9 and 0.5 < q < 0.97
+    assert abs(run(vs.BY_NAME["clip_0.05"].build(c))[1] - 0.95) < 1e-12
+    c = case_of(post(41, "binary", "no", "2026-12-04", T0), {AGENT: 0.3})
+    assert run(vs.BY_NAME["clip_0.05"].build(c)) == run(vs.today(c))  # inside the band: unchanged
+    core = vs.BY_NAME["core_0.9_w0.5"]
+    for n, closed in ((42, False), (43, True)):
+        c = case_of(post(n, "numeric", "42.0", "2026-12-04", T0, closed=closed), {AGENT: percentiles(42, 6)})
+        today, narrow = run(vs.today(c)), run(core.build(c))
+        assert len(narrow) == len(today) and all(b >= a for a, b in zip(narrow, narrow[1:]))
+        # Narrower around a median at the outcome: a better score, and the mix
+        # bounds the loss anywhere by 50 ln(0.5).
+        assert ls.log_score(narrow, c.row, c.question) > ls.log_score(today, c.row, c.question)
+        p_today, p_narrow = vs._pmf(np.asarray(today)), vs._pmf(np.asarray(narrow))
+        assert all(b >= 0.5 * a - 1e-12 for a, b in zip(p_today, p_narrow))
+        if closed:
+            assert narrow[0] == 0.0 and abs(narrow[-1] - 1.0) < 1e-12
+    assert core.groups == vs.NUMERIC and core.mechanism == vs.WIDTH
+    assert vs.BY_NAME["shrink_0.85"].mechanism == vs.BY_NAME["clip_0.05"].mechanism == vs.BOLDNESS
+
+
 def test_mechanisms_follow_the_ledger():
     """livro_caixa.md, 4.4: who answers is binary boldness on binaries and numeric width on numeric questions."""
     by = vs.BY_NAME

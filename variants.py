@@ -42,6 +42,10 @@ agent alone where it was published alone.
                        and half in log-odds with our pool (market_anchor.py, from its cache)
   implied_vol_width    the close of one stock, ETF or index: our median with a lognormal width
                        from the option-implied volatility recorded when we forecast (implied_vol.py)
+  core_0.9_w0.5        numeric CDFs narrowed by 0.9 around the median, mixed half and half with
+                       the published one (narrow core, guarded tails)
+  shrink_0.85          the binary forecast pulled toward 50% by 0.85 in log-odds (GJP, G4)
+  clip_0.05            the binary forecast kept between 5% and 95% (GJP, G5)
 
 The math is production's own: live_score.pooled_values (the pool as
 published), forecast_replay.published_cdf (the numeric CDF, with the knobs
@@ -533,6 +537,73 @@ async def implied_vol_width(case: Case) -> list[float]:
     return [float(x) for x in cdf]
 
 
+# ---------------------------------------------------------------------------
+# Shadows of 2026-12-03, from the audit of discarded ideas
+# (data/resultados_2026-12-03/auditoria_descartes) and the Good Judgment
+# Project data (data/acervo_outras/gjp/APRENDIZADOS.md): judged on questions
+# published from 2026-12-04 on.
+# ---------------------------------------------------------------------------
+
+
+def _pmf(cdf):
+    import numpy as np
+
+    return np.diff(np.concatenate([[0.0], cdf, [1.0]]))
+
+
+def narrowed_core(cdf: list[float], k: float, w: float, open_lower: bool, open_upper: bool) -> list[float]:
+    """
+    The published CDF narrowed around its median by k on the question's 0 to 1
+    axis, each inner bucket kept at no less than the published CDF's smallest
+    inner mass, then mixed with the published CDF at weight w (narrow core,
+    guarded tails). The transform of ideias_estatistica_contas/numericas.py
+    (data/resultados_2026-11-29), where k 0.9 and w 0.5 gained +0.92 per
+    question (90% interval +0.56 to +1.28, n=79) on the pool, and the loss on
+    any question is bounded by 50 ln(w). A closed bound keeps no mass outside.
+    """
+    import numpy as np
+
+    c = np.asarray(cdf, float)
+    L = len(c)
+    xs = np.linspace(0, 1, L)
+    published = _pmf(c)
+    floor = float(np.min(published[1:-1])) if L > 2 else 0.0
+    med = float(np.interp(0.5, c, xs)) if c[0] < 0.5 < c[-1] else (0.0 if c[0] >= 0.5 else 1.0)
+    g = np.interp(med + (xs - med) / k, xs, c, left=c[0], right=c[-1])
+    pm = _pmf(g)
+    pm[1:-1] = np.maximum(pm[1:-1], floor)
+    if not open_lower:
+        pm[0] = 0.0
+    if not open_upper:
+        pm[-1] = 0.0
+    pm = (1 - w) * pm / pm.sum() + w * published
+    return [float(x) for x in np.cumsum(pm / pm.sum())[:-1]]
+
+
+def core_tail(k: float, w: float) -> Callable[[Case], Awaitable[list[float]]]:
+    async def build(case: Case) -> list[float]:
+        q = case.question
+        return narrowed_core(await today(case), k, w, getattr(q, "open_lower_bound", True),
+                             getattr(q, "open_upper_bound", True))
+
+    return build
+
+
+def clipped(edge: float) -> Callable[[Case], Awaitable[list[float]]]:
+    """
+    The binary forecast kept within edge and 1 - edge. In the GJP data, cutting
+    at 5% and 95% cost the superforecasters 0.0018 in log score and gained the
+    ordinary forecasters 0.031 (APRENDIZADOS.md, G5).
+    """
+
+    async def build(case: Case) -> list[float]:
+        _, p = await today(case)
+        q = min(max(p, edge), 1 - edge)
+        return [1 - q, q]
+
+    return build
+
+
 TODAY = Variant("today", "titular", "free", 0.0, GROUPS_ALL, SELECTION_END, today,
                 "the pool as production publishes it")
 
@@ -580,5 +651,14 @@ VARIANTS = (
             "the equivalent Polymarket or Kalshi contract, recalibrated by domain and horizon, half the log-odds"),
     Variant("implied_vol_width", WIDTH, "free", 0.5, NUMERIC, "2026-12-04", implied_vol_width,
             "the close of one stock, ETF or index: our median, lognormal width from the recorded implied volatility"),
+    # The narrow core the plan of 29/11 left as a free shadow and never wired;
+    # the audit warns it may turn on the agent alone, already narrow.
+    Variant("core_0.9_w0.5", WIDTH, "free", 0.5, NUMERIC, "2026-12-04", core_tail(0.9, 0.5),
+            "the published CDF narrowed by 0.9 around its median, mixed half and half with itself"),
+    # GJP (G4): one forecaster's single forecast gains from shrinking, not stretching.
+    Variant("shrink_0.85", BOLDNESS, "free", 0.5, BINARY, "2026-12-04", extremized(0.85),
+            "the binary forecast times 0.85 in log-odds (toward 50%)"),
+    Variant("clip_0.05", BOLDNESS, "free", 0.5, BINARY, "2026-12-04", clipped(0.05),
+            "the binary forecast kept between 5% and 95%"),
 )
 BY_NAME = {v.name: v for v in VARIANTS}
