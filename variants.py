@@ -25,6 +25,7 @@ the shadow board (shadow_board.py) scores all of them on every resolved one.
                        width from the EWMA volatility known the day before the forecast
   extremize_by_content S2: the binary pool pushed out by content (events 1.5, numeric
                        thresholds 1.7, sports 0.7)
+  politics_platt       A4.3: politics binaries, logit p' = -0.2 + 1.2 logit p
   members_pool         with AGENT_ALONE, the pool of every member that answered, benched ones
                        included, in place of the agent published alone; only on those questions
 
@@ -344,6 +345,53 @@ async def extremize_by_content(case: Case) -> list[float]:
     return [1 - q, q]
 
 
+# A4.3 (data/resultados_2026-12-03/calibracao_binarias): on politics binaries,
+# logit p' = -0.2 + 1.2 logit p, the external values for politics (Halawi
+# 2024), toward No and away from 50%. Passed its rule on the pool (+2.95,
+# 90% interval +0.84 to +4.85, n=51), but only on rounds 1 to 4; about zero
+# on round 5 and the Fall. Politics as the leaders' classifier decides it
+# (data/resultados_2026-12-02/lideres/scripts/classify.py): the first rule
+# that matches wins, and a sport by binary_content is never politics.
+def _words(pattern: str) -> str:
+    return r"\b(?:" + pattern + r")\b"
+
+
+_DOMAIN_RULES = [
+    ("market", _words(r"stock|share price|closing share price|closing price|close at|close (?:above|below)|settle above|"
+                      r"S&P|Nasdaq|Dow Jones|Ibovespa|Nikkei|FTSE|DAX|Bitcoin|BTC|Ethereum|crypto|Solana|XRP|Zcash|"
+                      r"exchange rate|Treasury|futures|Brent|WTI|VIX|VVIX|market cap|Fear & Greed|ETF|[A-Z]{3,4}\d|"
+                      r"gas price|price of regular|holdings")),
+    ("sport", _words(r"NFL|NBA|NHL|MLB|Premier League|Champions League|La Liga|Serie A|Bundesliga|World Cup|Grand Prix|"
+                     r"F1|Formula 1|ATP|WTA|UFC|Super Bowl|playoff|PGA|cricket|rugby|marathon|Olympic|FIS|ski|chess|"
+                     r"darts|Lions|Bears|Cowboys|Eagles|fight|IIHF|nine-dart")),
+    ("ai", _words(r"AI(?!-)|OpenAI|Anthropic|Claude|GPT|Gemini|Grok|Qwen|Qwen4|DeepSeek|LLM|Arena|TOP500|exascale|"
+                  r"Nvidia|SpaceX|Falcon 9|Tesla|Robotaxi|Lovable|Perplexity")),
+    ("politics", _words(r"elected|election|elections|vote|votes|voters|ballot|ballots|poll|polling|approval|parliament|"
+                        r"president|presidential|prime minister|government|senate|congress|congressional|minister|"
+                        r"party|coalition|referendum|impeach|Trump|Putin|Zelenskyy|Supreme Court|court|convicted|"
+                        r"trial|bill|sanctions|treaty|ceasefire|war|military|NATO|Iran|Israel|Ukraine|Russia|tariff|"
+                        r"executive order|resign|cabinet|European Council|governor|gubernatorial|debate|Bundestag|"
+                        r"Dewan Rakyat|candidate|donor|judges|Senate|Congress|concede")),
+]
+
+
+def is_politics(title: str) -> bool:
+    for name, pattern in _DOMAIN_RULES:
+        if re.search(pattern, title or ""):
+            return name == "politics" and binary_content(title) != "sport"
+    return False
+
+
+async def politics_platt(case: Case) -> list[float]:
+    from calibration import apply_platt
+
+    _, p = await today(case)
+    if not is_politics(case.row.get("title", "")):
+        return [1 - p, p]
+    q = apply_platt(p, 1.2, -0.2)
+    return [1 - q, q]
+
+
 # Volatility width (r5_autopsia/VERIFICACAO_volatilidade.md): on the close of
 # one stock, ETF or stock index, our median with the width of the EWMA daily
 # volatility known the day before the forecast, lognormal, no widening.
@@ -522,6 +570,8 @@ VARIANTS = (
             "the close of one stock, ETF or index: our median, lognormal width from the EWMA volatility of the eve"),
     Variant("extremize_by_content", BOLDNESS, "free", 0.5, BINARY, "2026-12-03", extremize_by_content,
             "binary pool times 1.5 in log-odds (1.7 on numeric thresholds, 0.7 on sports)"),
+    Variant("politics_platt", BOLDNESS, "free", 0.5, BINARY, "2026-12-04", politics_platt,
+            "politics binaries: logit p' = -0.2 + 1.2 logit p (toward No and away from 50%)"),
     # AGENT_ALONE (bot.py): where the agent was published alone, the pool it
     # left. Unavailable elsewhere, where it would be today itself.
     Variant("members_pool", MEMBER_MIX, "free", 1.0, GROUPS_ALL, "2026-12-03", members_pool,
