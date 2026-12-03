@@ -62,13 +62,17 @@ ALL_MODELS_FAILED = "every forecasting model failed on this question"
 
 
 # The base-rate lines of the binary prompt. The old one states a single rate
-# for every binary question; the counted one asks for the reference class as
-# "N of D" and gives class priors from the Good Judgment Project data (617
-# questions, 2011 to 2015, data/acervo_outras/gjp/APRENDIZADOS.md: "by date
-# X" 17.8% Yes in 213, a number past a threshold 29% in 31, elections 49% in
-# 41). The leaders' reasoning on our worst questions counts the base rate
-# first (data/resultados_2026-12-02/lideres/raciocinio/PADROES.md, pattern 2),
-# and our published binaries were timid (calibration slope 1.30).
+# and tells the model it is overconfident; the counted one asks for the
+# reference class as "N of D" and, where nothing can be counted, gives the
+# rates of our own resolved binaries in these tournaments (163 questions of
+# R1 to R5 and the Fall, data/resultados_2026-12-03/releituras/RESULTADO.md
+# item 7: 36% Yes overall, "by date X" 38%, a number past a threshold 44%).
+# The Good Judgment Project's rates (by date 18%) do not hold here: on our
+# questions they would push the agent further toward No where it already
+# sits below the rate (mean 0.33 against 0.40 Yes). The leaders count the
+# base rate first (data/resultados_2026-12-02/lideres/raciocinio/PADROES.md,
+# pattern 2), and our published binaries were timid (calibration slope
+# 1.30), so the counted lines drop the "overconfident" warning.
 BASE_RATE_OLD = """\
 You also remember that most things that have never
 happened before do not happen in the next few months. Historically,
@@ -79,11 +83,11 @@ You also remember that most things that have never
 happened before do not happen in the next few months. Count the base rate
 instead of assuming one: name the reference class and write it as "N of D"
 from past cases you can list or find. Where you cannot count, start from
-the rates a large forecasting tournament measured by kind of question:
-"will X happen by <date>" resolved Yes about 18% of the time, a number
-crossing a threshold about 29%, and elections or contests between named
-sides about 49%. Then move from that base rate as far as the specific
-evidence for this question warrants, and no further."""
+how questions like this one have resolved in these tournaments: about 36%
+of binary questions resolved Yes, "will X happen by <date>" questions about
+38%, and questions on a number crossing a threshold about 44%. Then move
+from that base rate as far as the specific evidence for this question
+warrants, in either direction."""
 
 
 def binary_base_rate_arm(post_id: int | None) -> str:

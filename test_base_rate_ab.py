@@ -54,7 +54,8 @@ def prompt_for(post_id):
 def test_prompt_carries_the_arm():
     counted, old = prompt_for(46001), prompt_for(46002)
     assert "{base_rate}" not in counted and "{base_rate}" not in old
-    assert '"N of D"' in counted and "about 18% of the time" in counted and "35%" not in counted
+    assert '"N of D"' in counted and "38%, and questions" in counted and "35%" not in counted
+    assert "overconfident" not in counted and "overconfident" in old
     assert "only about 35% of" in old and '"N of D"' not in old
     # The lines sit at the prompt's own margin, and the rest is the same.
     assert "\nYou also remember that most things" in counted and "\nYou also remember that most things" in old
