@@ -137,6 +137,13 @@ question is about.
 download the CSV, JSON or table with web_fetch and sum, count or extrapolate \
 (a 7-day sum, a year-to-date count, the share of days above a level, a base \
 rate from past releases).
+5. How the deciding number comes about. Find which release or bulletin will 
+settle the question (the publication calendar, holidays, revisions, the time 
+zone of the cutoff) and treat each release that could decide it as its own 
+scenario. If the number comes from a formula, a counter or an index rule, 
+reproduce the last published value with that rule before you project it. 
+Note how often the source actually updates: a page that changed 3 times in 
+2 years will probably not change in the next 2 weeks.
 
 Budget: at most {searches} web searches and {fetches} page fetches, and about \
 {minutes} minutes in total. Spend the first calls on the resolution source. \

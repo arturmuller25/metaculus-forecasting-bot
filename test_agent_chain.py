@@ -471,11 +471,21 @@ def part_1() -> None:
         described[label] = json.loads(found[0][len("SCENARIO_JSON:"):])
     check("1. the code before has no stand-in (the comparison is not with itself)",
           os.path.exists(os.path.join(old_dir, "anthropic_credit.py")), False)
+    def wiring(value):
+        # The agent's system prompt is content, changed on purpose since
+        # BASE (step 5 of the research order, 2026-12-03); this part checks
+        # the chain's wiring, so the prompt text is left out of the comparison.
+        if isinstance(value, dict):
+            return {k: wiring(v) for k, v in value.items() if k != "system"}
+        if isinstance(value, list):
+            return [wiring(v) for v in value]
+        return value
+
     for label, now in described["now"].items():
         before = described["before"][label]
         for key in ("members", "reserve", "build log", "result", "records", "logs", "failures", "calls",
                     "claude code loaded"):
-            check(f"1. {label}: {key} as before", now[key] == before[key], True)
+            check(f"1. {label}: {key} as before", wiring(now[key]) == wiring(before[key]), True)
             if now[key] != before[key]:
                 print(f"       before {before[key]}\n       now    {now[key]}")
         check(f"1. {label}: the records gain source_opened only",
