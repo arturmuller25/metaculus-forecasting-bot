@@ -56,6 +56,10 @@ from resolution_fetch import fetch_resolution_sources
 logger = logging.getLogger(__name__)
 
 
+# The error when no member (nor the reserve) answered a question.
+ALL_MODELS_FAILED = "every forecasting model failed on this question"
+
+
 def _env_float(name: str, default: float) -> float:
     """Reads a float from the environment, treating empty or blank values as unset."""
     raw = (os.getenv(name) or "").strip()
@@ -869,7 +873,7 @@ class ForecasterBot(ForecastBot):
                 _record(question, spare[0], "member", spare[1])
                 answers.append(spare)
         if not answers:
-            raise RuntimeError("every forecasting model failed on this question")
+            raise RuntimeError(ALL_MODELS_FAILED)
         if (self._gap_agent is not None or self._supervisor is not None) and _in_share(
             question, _env_float("PANEL_SHARE", 1.0)
         ):
@@ -1456,7 +1460,15 @@ class ForecasterBot(ForecastBot):
                 )
             return distribution
 
-        answers = await self._ask_models(question, prompt, parse, research)
+        try:
+            answers = await self._ask_models(question, prompt, parse, research)
+        except RuntimeError as exc:
+            if str(exc) != ALL_MODELS_FAILED:
+                raise
+            alone = await self._market_baseline_alone(question)
+            if alone is None:
+                raise
+            return alone
         if len(answers) == 1:
             _, prediction, text = answers[0]
             prediction, note = await self._blend_market_baseline(question, prediction)
@@ -1483,6 +1495,40 @@ class ForecasterBot(ForecastBot):
         )
         logger.info(f"{question.page_url}: {summary}")
         return ReasonedPrediction(prediction_value=combined, reasoning=f"{note}{summary}\n\n{details}")
+
+    async def _market_baseline_alone(self, question: NumericQuestion) -> ReasonedPrediction | None:
+        """
+        The statistical baseline alone, for a market-series question on which
+        every model failed; None when the question has no baseline, so the
+        failure stands. The baseline needs no model. On 2026-11-08 the
+        Anthropic credit was gone, the last refresh before Market Pulse's
+        Nov 9 - Nov 20 window failed on every question, and the forecasts of
+        11-02 stood at the spot time. Recomputed with closes through 11-06,
+        the baseline alone would have scored 68 to 91 points more on the four
+        worst of the seven (Nvidia twice, gold, VIX) and 3 to 7 less on the
+        other three. MARKET_BASELINE_ALONE=0, or MARKET_BASELINE_WEIGHT=0,
+        turns it off.
+        """
+        if (os.getenv("MARKET_BASELINE_ALONE") or "1").strip() == "0" or _env_float("MARKET_BASELINE_WEIGHT", 0.8) <= 0:
+            return None
+        try:
+            baseline = await asyncio.to_thread(market_baseline_of, question)
+            if baseline is None:
+                return None
+            distribution = SmoothDistribution.build(
+                [Percentile(percentile=p / 100, value=v) for p, v in baseline.percentiles.items()],
+                question, method=self._cdf_method, widen=1.0,
+            )
+        except Exception as exc:  # noqa: BLE001 - the models' failure stands
+            logger.warning(f"Market baseline alone not usable for {question.page_url}: {type(exc).__name__}: "
+                           f"{str(exc)[:200]}")
+            return None
+        logger.warning(f"{question.page_url}: every model failed; publishing the market baseline alone")
+        return ReasonedPrediction(
+            prediction_value=distribution,
+            reasoning="Published as the statistical baseline from market data alone: no model answered.\n\n"
+            + baseline.render(),
+        )
 
     async def _blend_market_baseline(
         self, question: NumericQuestion, forecast: NumericDistribution

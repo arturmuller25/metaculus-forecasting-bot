@@ -1,0 +1,130 @@
+"""
+The market baseline alone when every model fails (bot._market_baseline_alone).
+
+On 2026-11-08 the Anthropic credit was gone and the last refresh before
+Market Pulse's Nov 9 - Nov 20 window failed on every question, so forecasts
+made a week earlier stood at the spot time. These checks run offline: the
+models and the market data are stubbed.
+
+    python test_market_baseline_alone.py
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from forecasting_tools import NumericQuestion  # noqa: E402
+
+import bot as bot_module  # noqa: E402
+
+failures = 0
+
+
+def check(label, got, want) -> None:
+    global failures
+    ok = got == want
+    failures += not ok
+    print(f"{'OK  ' if ok else 'FAIL'} {label}: {got}" + ("" if ok else f"   expected {want}"))
+
+
+class FakeBaseline:
+    percentiles = {1: -14.0, 5: -9.0, 10: -7.0, 25: -3.5, 50: 0.5, 75: 4.0, 90: 8.0, 95: 10.5, 99: 14.0}
+
+    def render(self) -> str:
+        return "Statistical baseline block"
+
+
+def question() -> NumericQuestion:
+    return NumericQuestion(
+        question_text="How much will Nvidia's return exceed Apple's in these biweekly periods of Q4 2026? (Dec 7 - Dec 18)",
+        id_of_post=46012, id_of_question=99901, page_url="https://www.metaculus.com/questions/46012/",
+        upper_bound=15.0, lower_bound=-15.0, open_upper_bound=True, open_lower_bound=True,
+        unit_of_measure="percentage points",
+    )
+
+
+def bare_bot():
+    """The bot's numeric path with nothing built that would call a model or the network."""
+    b = bot_module.ForecasterBot.__new__(bot_module.ForecasterBot)
+    b._cdf_method = "pchip"
+    b._cdf_widen = 1.0
+    b._numeric_pool_passes = 1
+
+    async def no_model(*args, **kwargs):
+        raise RuntimeError(bot_module.ALL_MODELS_FAILED)
+
+    b._ask_models = no_model
+    return b
+
+
+async def main() -> None:
+    for name in ("MARKET_BASELINE_ALONE", "MARKET_BASELINE_WEIGHT", "NUMERIC_STEPS"):
+        os.environ.pop(name, None)
+
+    print("1. every model failed on a market-series question: the baseline alone is published")
+    bot_module.market_baseline_of = lambda q: FakeBaseline()
+    got = await bare_bot()._run_forecast_on_numeric(question(), "research")
+    median = bot_module._quantile(got.prediction_value, 0.5)
+    check("1. median from the baseline", round(median, 1), 0.5)
+    check("1. comment says so and carries the baseline", got.reasoning.startswith("Published as the statistical baseline")
+          and "Statistical baseline block" in got.reasoning, True)
+
+    print("\n2. no baseline for the question: the failure stands")
+    bot_module.market_baseline_of = lambda q: None
+    try:
+        await bare_bot()._run_forecast_on_numeric(question(), "research")
+        outcome = "published"
+    except RuntimeError as exc:
+        outcome = str(exc)
+    check("2. raised as before", outcome, "every forecasting model failed on this question")
+
+    print("\n3. the baseline itself fails: the failure stands")
+
+    def broken(q):
+        raise ValueError("volatility blew up")
+
+    bot_module.market_baseline_of = broken
+    try:
+        await bare_bot()._run_forecast_on_numeric(question(), "research")
+        outcome = "published"
+    except RuntimeError as exc:
+        outcome = str(exc)
+    check("3. raised as before", outcome, bot_module.ALL_MODELS_FAILED)
+
+    print("\n3b. another error from the models is not caught")
+
+    async def other(*args, **kwargs):
+        raise RuntimeError("overloaded_error")
+
+    bot_module.market_baseline_of = lambda q: FakeBaseline()
+    b = bare_bot()
+    b._ask_models = other
+    try:
+        await b._run_forecast_on_numeric(question(), "research")
+        outcome = "published"
+    except RuntimeError as exc:
+        outcome = str(exc)
+    check("3b. raised as it came", outcome, "overloaded_error")
+
+    print("\n4. MARKET_BASELINE_ALONE=0 and MARKET_BASELINE_WEIGHT=0 turn it off")
+    bot_module.market_baseline_of = lambda q: FakeBaseline()
+    for env in ({"MARKET_BASELINE_ALONE": "0"}, {"MARKET_BASELINE_WEIGHT": "0"}):
+        os.environ.update(env)
+        try:
+            await bare_bot()._run_forecast_on_numeric(question(), "research")
+            outcome = "published"
+        except RuntimeError as exc:
+            outcome = str(exc)
+        check(f"4. {env}", outcome, bot_module.ALL_MODELS_FAILED)
+        for name in env:
+            os.environ.pop(name)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+    print(f"\n{failures} failure(s)")
+    sys.exit(1 if failures else 0)
