@@ -460,7 +460,22 @@ def _median_of(cdf: list[float], question) -> float:
     return float(NumericDistribution._cdf_location_to_nominal_location(axis, loc))
 
 
-async def volatility_width(case: Case) -> list[float]:
+def _mixture_quantile(p: float, s: float, wide: float = 1.85, weight: float = 0.75) -> float:
+    """The p quantile of weight*N(0, s) + (1-weight)*N(0, wide*s), by bisection."""
+    from statistics import NormalDist
+
+    z = NormalDist()
+    lo, hi = -12 * wide * s, 12 * wide * s
+    for _ in range(100):
+        mid = (lo + hi) / 2
+        if weight * z.cdf(mid / s) + (1 - weight) * z.cdf(mid / (wide * s)) < p:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+async def volatility_width(case: Case, mixture: bool = False) -> list[float]:
     import math
     from datetime import datetime, timedelta, timezone
     from statistics import NormalDist
@@ -488,9 +503,17 @@ async def volatility_width(case: Case) -> list[float]:
         raise Unavailable("target day not after the forecast")
     m = _median_of(await today(case), case.question)
     z = NormalDist()
-    pts = [(p / 100, m * math.exp(z.inv_cdf(p / 100) * sigma * math.sqrt(h))) for p in mb.PERCENTILES]
+    s = sigma * math.sqrt(h)
+    if mixture:
+        pts = [(p / 100, m * math.exp(_mixture_quantile(p / 100, s))) for p in mb.PERCENTILES]
+    else:
+        pts = [(p / 100, m * math.exp(z.inv_cdf(p / 100) * s)) for p in mb.PERCENTILES]
     cdf = await fr.published_cdf([pts], case.question, integer=case.integer, widen=1.0)
     return [float(x) for x in cdf]
+
+
+async def lognormal_mix(case: Case) -> list[float]:
+    return await volatility_width(case, mixture=True)
 
 
 # ---------------------------------------------------------------------------
@@ -695,6 +718,10 @@ VARIANTS = (
             "crypto, commodity, FX, bond and retail-price questions (not stocks or indices) widened 0.69, not 1.15"),
     Variant("volatility_width", WIDTH, "free", 0.5, NUMERIC, "2026-12-03", volatility_width,
             "the close of one stock, ETF or index: our median, lognormal width from the EWMA volatility of the eve"),
+    # Idea 10 of the open-code review (KCAP2.0, design only): fixed from its
+    # code on 2026-12-05 before any of our outcomes were looked at.
+    Variant("lognormal_mix_1.85", WIDTH, "free", 0.5, NUMERIC, "2026-12-05", lognormal_mix,
+            "as volatility_width, but a 75/25 mixture of lognormals, the wide part 1.85 times as wide"),
     Variant("extremize_by_content", BOLDNESS, "free", 0.5, BINARY, "2026-12-03", extremize_by_content,
             "binary pool times 1.5 in log-odds (1.7 on numeric thresholds, 0.7 on sports)"),
     Variant("politics_platt", BOLDNESS, "free", 0.5, BINARY, "2026-12-04", politics_platt,
