@@ -10,7 +10,11 @@ with no model call, lists for each call:
    such numbers left out;
 2. "a x b = c" or "a / b = c" written in the answer whose arithmetic is more
    than 2% off;
-3. base rates written as "N of D" or "N out of D" with D below 5.
+3. base rates written as "N of D" or "N out of D" with D below 5;
+4. the origin of each number the answer states (idea 3): found in the tool
+   results, or not, and then whether its sentence names a source or marks
+   an estimate. The transcript lacks the prompt, so a number from the
+   briefing counts as "not from tools".
 
 The aim is a diagnosis (where the agent loses the number), not a score.
 
@@ -165,6 +169,64 @@ def unused_numbers(results: Iterable[str], answer: str) -> tuple[int, int, list[
     return total, missing, missing_lines
 
 
+# Lines of the final answer block: the forecast itself, not evidence.
+ANSWER_BLOCK_RE = re.compile(r"^\s*(percentile\s+\d+|probability|option\b|\"?[^:\n]{1,80}\"?\s*:\s*\d+(\.\d+)?%\s*$)",
+                             re.IGNORECASE)
+SENTENCE_RE = re.compile(r"(?:[^.!?\n]|\.(?=\d))+(?:[.!?]|\n|$)")  # a decimal point does not end a sentence
+# Words that say where a number came from (idea 3 of the open-code review).
+SOURCE_LABEL_RE = re.compile(
+    r"https?://|\baccording to\b|\bper (the )?[A-Z]|\breport(s|ed)?\b|\bpublished\b|\bshows?\b|\bdata\b|"
+    r"\bsource\b|\bbriefing\b|\bresearch\b|\bopened\b|\bfrom the\b|\bstatement\b|\brelease\b|\bfiling\b",
+    re.IGNORECASE)
+ESTIMATE_LABEL_RE = re.compile(
+    r"\bestimat|\bassum|\bguess|\broughly\b|\bapproximately\b|~|\bfrom memory\b|\brecall\b|\bunverified\b|"
+    r"\bunconfirmed\b|\bmy (prior|view|sense)\b|\bI (think|expect|believe)\b|\bplausibl|\bprobably\b",
+    re.IGNORECASE)
+
+
+def number_origins(results: Iterable[str], answer: str, lines: int = 8) -> dict:
+    """
+    Idea 3: each significant number the answer states as evidence (the answer
+    block left out), sorted by origin: found in this call's tool results, or
+    not (the briefing, memory or an estimate: the transcript does not hold the
+    prompt, so these three cannot be told apart here); for the latter, whether
+    its sentence says where it came from (a source or an estimate word).
+    """
+    tool_numbers: set[str] = set()
+    for text in results:
+        for m in NUM_RE.finditer(URL_RE.sub(" ", text)):
+            tool_numbers |= _forms(m.group())
+    body = "\n".join(ln for ln in answer.splitlines() if not ANSWER_BLOCK_RE.match(ln))
+    out = {"stated": 0, "from_tools": 0, "not_from_tools": 0, "labelled_source": 0, "labelled_estimate": 0,
+           "unlabelled": 0, "unlabelled_lines": []}
+    seen: set[str] = set()
+    for sent in SENTENCE_RE.findall(body):
+        clean = URL_RE.sub(" ", sent)
+        fresh = []
+        for m in NUM_RE.finditer(clean):
+            tok = m.group()
+            key = _plain(tok)
+            if not _significant(tok) or key in seen:
+                continue
+            seen.add(key)
+            fresh.append(tok)
+        for tok in fresh:
+            out["stated"] += 1
+            if _forms(tok) & tool_numbers or _plain(tok).rstrip("%").lstrip("-") in tool_numbers:
+                out["from_tools"] += 1
+                continue
+            out["not_from_tools"] += 1
+            if SOURCE_LABEL_RE.search(sent):
+                out["labelled_source"] += 1
+            elif ESTIMATE_LABEL_RE.search(sent):
+                out["labelled_estimate"] += 1
+            else:
+                out["unlabelled"] += 1
+                if len(out["unlabelled_lines"]) < lines:
+                    out["unlabelled_lines"].append(f"{tok} :: {sent.strip()[:220]}")
+    return out
+
+
 def bad_arithmetic(answer: str) -> list[str]:
     out = []
     for m in ARITH_RE.finditer(answer):
@@ -198,7 +260,9 @@ def thin_rates(answer: str) -> list[str]:
 
 def audit(paths: list[str], lines: int) -> tuple[str, dict]:
     rows, details = [], []
-    totals = {"calls": 0, "read": 0, "missing": 0, "arith": 0, "thin": 0, "no_answer": 0}
+    totals = {"calls": 0, "read": 0, "missing": 0, "arith": 0, "thin": 0, "no_answer": 0,
+              "stated": 0, "from_tools": 0, "not_from_tools": 0, "labelled_source": 0, "labelled_estimate": 0,
+              "unlabelled": 0}
     files = []
     for p in paths:
         if os.path.isdir(p):
@@ -216,13 +280,17 @@ def audit(paths: list[str], lines: int) -> tuple[str, dict]:
             totals["no_answer"] += 1
         read, missing, miss_lines = unused_numbers(results, answer)
         arith, thin = bad_arithmetic(answer), thin_rates(answer)
+        origin = number_origins(results, answer, lines)
+        for k in ("stated", "from_tools", "not_from_tools", "labelled_source", "labelled_estimate", "unlabelled"):
+            totals[k] += origin[k]
         totals["read"] += read
         totals["missing"] += missing
         totals["arith"] += len(arith)
         totals["thin"] += len(thin)
         share = f"{missing / read:.0%}" if read else "-"
         name = os.path.basename(f)
-        rows.append(f"| {name} | {len(results)} | {read} | {missing} ({share}) | {len(arith)} | {len(thin)} |")
+        rows.append(f"| {name} | {len(results)} | {read} | {missing} ({share}) | {len(arith)} | {len(thin)} | "
+                    f"{origin['stated']} | {origin['from_tools']} | {origin['not_from_tools']} | {origin['unlabelled']} |")
         block = [f"### {name}", ""]
         if question:
             block += [f"Question: {question[:200]}", ""]
@@ -235,6 +303,9 @@ def audit(paths: list[str], lines: int) -> tuple[str, dict]:
         if thin:
             block.append("Base rates with a denominator below 5:")
             block += [f"- {t}" for t in thin]
+        if origin["unlabelled_lines"]:
+            block.append("Numbers stated with no origin (not in the tool results, no source or estimate word):")
+            block += [f"- {ln}" for ln in origin["unlabelled_lines"]]
         if len(block) > 2:
             details.append("\n".join(block) + "\n")
     share = f"{totals['missing'] / totals['read']:.0%}" if totals["read"] else "-"
@@ -244,8 +315,14 @@ def audit(paths: list[str], lines: int) -> tuple[str, dict]:
         f"Calls {totals['calls']} (no answer: {totals['no_answer']}); significant numbers read {totals['read']}, "
         f"not in the answer {totals['missing']} ({share}); arithmetic off {totals['arith']}; thin base rates {totals['thin']}.",
         "",
-        "| Transcript | Tool results | Numbers read | Not in answer | Arithmetic off | Thin rates |",
-        "|---|---|---|---|---|---|",
+        f"Origin of the numbers the answers state (idea 3): {totals['stated']} stated, {totals['from_tools']} found in "
+        f"the call's tool results, {totals['not_from_tools']} not (briefing, memory or estimate: the transcript lacks "
+        f"the prompt); of these, {totals['labelled_source']} name a source, {totals['labelled_estimate']} are marked "
+        f"as an estimate, {totals['unlabelled']} carry no origin.",
+        "",
+        "| Transcript | Tool results | Numbers read | Not in answer | Arithmetic off | Thin rates | Stated | From tools "
+        "| Not from tools | No origin |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     return "\n".join(head + rows) + "\n\n" + "\n".join(details), totals
 

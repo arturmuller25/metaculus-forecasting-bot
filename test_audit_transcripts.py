@@ -67,6 +67,19 @@ thin = at.thin_rates(ANSWER)
 check("8. 2 of 3 flagged", len(thin) == 1 and "2 of 3" in thin[0], thin)
 check("9. 1 of 12 not flagged", at.thin_rates("1 of 12 months") == [])
 
+o = at.number_origins([PAGE], ANSWER)
+check("11. origins: 26,695 from tools; 120, 360, 21,500 with no origin",
+      (o["stated"], o["from_tools"], o["not_from_tools"], o["unlabelled"]) == (4, 1, 3, 3), o)
+LABELLED = ("Eggs rose to 26,695 thousand.\n"
+            "According to the USDA report, placements were 21,284 thousand.\n"
+            "I estimate a further 1,250 thousand in December.\n"
+            "Hatch is near 30,500 now.\n"
+            "Percentile 10: 18,000\nPercentile 50: 21,500\nProbability: 35%")
+o = at.number_origins([PAGE], LABELLED)
+check("12. source word, estimate word, no label; answer block left out",
+      (o["stated"], o["from_tools"], o["labelled_source"], o["labelled_estimate"], o["unlabelled"]) == (4, 1, 1, 1, 1)
+      and o["unlabelled_lines"] and o["unlabelled_lines"][0].startswith("30,500"), o)
+
 report, totals = at.audit([WORK], 8)
 check("10. both formats audited from a folder", totals["calls"] == 2 and "api.json" in report and "cc.jsonl" in report,
       totals)
