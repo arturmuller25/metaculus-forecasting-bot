@@ -108,6 +108,45 @@ def binary_base_rate_arm(post_id: int | None) -> str:
     return "counted" if post_id % 2 else "old"
 
 
+def numeric_band_arm(post_id: int | None) -> str:
+    """
+    "band" or "old": whether a numeric question's prompt asks for the spread
+    of the series' past changes over the same horizon and sets the 10-90
+    range from it (idea 6 of the open-code review: leaders' ranges are 0.53
+    to 0.60 of ours with the same centre; Pirohuni measured a sigma of about
+    0.045 against 0.175 to 0.34 in his ensemble). NUMERIC_BAND_AB=1 (the
+    default) gives it to odd post ids, so the tournament measures it on
+    comparable questions (read it with this same function); "all" gives
+    every question the band lines, 0 none.
+    """
+    mode = (os.getenv("NUMERIC_BAND_AB") or "1").strip().lower()
+    if mode == "all":
+        return "band"
+    if mode == "0" or post_id is None:
+        return "old"
+    return "band" if post_id % 2 else "old"
+
+
+_NUMERIC_WIDTH_OLD = """
+            You remind yourself that good forecasters are humble and set wide 90/10
+            confidence intervals to account for unknown unknowns.
+"""
+
+_NUMERIC_WIDTH_BAND = """
+            (g) The spread history gives: if the value is a series whose past values
+            you have (in the research, the briefing or a data file), how far it has
+            moved in the past over a period as long as the time left, for example the
+            10th and 90th percentiles of its past changes over that many days or
+            releases, and the same calendar window in earlier years. Compute it in
+            code when you can, and say how many past periods it rests on.
+
+            Set your 10th to 90th percentile range from that spread when you have it,
+            and make it wider only for a reason you can name (a scheduled release or
+            decision, a change of regime, a revision of the series). Without such a
+            history, set wide 90/10 intervals to account for unknown unknowns.
+"""
+
+
 def _env_float(name: str, default: float) -> float:
     """Reads a float from the environment, treating empty or blank values as unset."""
     raw = (os.getenv(name) or "").strip()
@@ -1446,6 +1485,9 @@ class ForecasterBot(ForecastBot):
         self, question: NumericQuestion, research: str
     ) -> ReasonedPrediction[NumericDistribution]:
         upper_msg, lower_msg = self._bound_messages(question)
+        band = numeric_band_arm(question.id_of_post) == "band"
+        # The old arm keeps its blank line after item (f); item (g) follows (f) directly.
+        width_lines = _NUMERIC_WIDTH_BAND.strip() if band else "\n" + " " * 12 + _NUMERIC_WIDTH_OLD.strip()
 
         prompt = clean_indents(
             f"""
@@ -1486,9 +1528,7 @@ class ForecasterBot(ForecastBot):
             (d) The expectations of experts and markets.
             (e) A brief description of an unexpected scenario that results in a low outcome.
             (f) A brief description of an unexpected scenario that results in a high outcome.
-
-            You remind yourself that good forecasters are humble and set wide 90/10
-            confidence intervals to account for unknown unknowns.
+            {width_lines}
 
             The last thing you write is your final answer as:
             "
