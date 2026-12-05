@@ -151,6 +151,20 @@ async def main() -> None:
     _, note = await bare_bot()._blend_market_baseline(question(), member)
     check("6. mixed", note.startswith("Published as a mixture"), True)
 
+    print("\n7. a model's answer with a tail far past the bounds is still refused (unit slips)")
+    # Post 45517: bounds 0.095 to 0.805, an answer whose upper percentiles came
+    # in percent (2.5 to 14). Pulling the tail in would publish it.
+    slip = {1: -10.0, 10: -6.0, 50: 0.5, 90: 25.0, 99: 90.0}
+    try:
+        bot_module.SmoothDistribution.build(
+            [bot_module.Percentile(percentile=p / 100, value=v) for p, v in slip.items()],
+            question(), method="pchip", widen=1.0,
+        )
+        outcome = "built"
+    except Exception as exc:  # noqa: BLE001
+        outcome = type(exc).__name__
+    check("7. refused", outcome, "ValidationError")
+
 
 class WideBaseline(FakeBaseline):
     percentiles = {1: -48.0, 5: -31.0, 10: -22.0, 25: -9.5, 50: 0.5, 75: 11.0, 90: 25.0, 95: 37.0, 99: 85.0}

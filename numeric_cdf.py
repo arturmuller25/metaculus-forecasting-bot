@@ -225,8 +225,15 @@ class SmoothDistribution(NumericDistribution):
         widen: float = 1.0,
         widen_low: float | None = None,
         integer: bool = False,
+        pull_far_tails: bool = False,
     ) -> SmoothDistribution:
-        base = NumericDistribution.from_question(within_library_reach(percentiles, question), question)
+        # Only for a statistical baseline, whose far tails are real
+        # (within_library_reach). A model's answer keeps the library's refusal:
+        # a tail that far out is more often a unit slip (post 45517: an answer
+        # in percent on a question in fractions) than a forecast.
+        if pull_far_tails:
+            percentiles = within_library_reach(percentiles, question)
+        base = NumericDistribution.from_question(percentiles, question)
         return cls(**base.model_dump(), method=method, widen=widen, widen_low=widen_low, integer=integer)
 
     def _stretched(self, declared: list[Percentile]) -> list[Percentile]:

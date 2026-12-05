@@ -1688,7 +1688,7 @@ class ForecasterBot(ForecastBot):
                 return None
             distribution = SmoothDistribution.build(
                 [Percentile(percentile=p / 100, value=v) for p, v in baseline.percentiles.items()],
-                question, method=self._cdf_method, widen=1.0,
+                question, method=self._cdf_method, widen=1.0, pull_far_tails=True,
             )
         except Exception as exc:  # noqa: BLE001 - the models' failure stands
             logger.warning(f"Market baseline alone not usable for {question.page_url}: {type(exc).__name__}: "
@@ -1755,14 +1755,14 @@ class ForecasterBot(ForecastBot):
         try:
             base = SmoothDistribution.build(
                 [Percentile(percentile=p / 100, value=v) for p, v in baseline.percentiles.items()],
-                question, method=self._cdf_method, widen=1.0,
+                question, method=self._cdf_method, widen=1.0, pull_far_tails=True,
             )
         except Exception as exc:  # noqa: BLE001 - the members' forecast stands
             # The library refuses a baseline far outside the question's bounds.
             # On 2026-11-30 a -14% and +31% day pair in the NVDA series blew up
             # the volatility of the return gap and both Nvidia questions failed
-            # on every run until this caught it. Since 2026-12-05 the build pulls
-            # such far tails in (numeric_cdf.within_library_reach), so only a
+            # on every run until this caught it. Since 2026-12-05 the baseline's
+            # build pulls such far tails in (pull_far_tails), so only a
             # baseline with nothing near the bounds still lands here.
             logger.warning(f"Market baseline not usable for {question.page_url}: {type(exc).__name__}: "
                            f"{str(exc)[:200]}")
