@@ -1761,7 +1761,9 @@ class ForecasterBot(ForecastBot):
             # The library refuses a baseline far outside the question's bounds.
             # On 2026-11-30 a -14% and +31% day pair in the NVDA series blew up
             # the volatility of the return gap and both Nvidia questions failed
-            # on every run until this caught it.
+            # on every run until this caught it. Since 2026-12-05 the build pulls
+            # such far tails in (numeric_cdf.within_library_reach), so only a
+            # baseline with nothing near the bounds still lands here.
             logger.warning(f"Market baseline not usable for {question.page_url}: {type(exc).__name__}: "
                            f"{str(exc)[:200]}")
             return forecast, ""

@@ -123,6 +123,38 @@ async def main() -> None:
         for name in env:
             os.environ.pop(name)
 
+    print("\n5. a baseline far wider than the bounds (Nvidia after the 11-20/11-23 swing) is still published")
+    # The library refuses any declared percentile more than twice the bound
+    # range past a bound (forecasting-tools 0.3.1, _check_too_far_from_bounds):
+    # here 15 + 2 x 30 = 75, and the baseline's P99 was +85 on 2026-12-05.
+    bot_module.market_baseline_of = lambda q: WideBaseline()
+    try:
+        got = await bare_bot()._run_forecast_on_numeric(question(), "research")
+        outcome = "published"
+    except RuntimeError as exc:
+        got, outcome = None, str(exc)
+    check("5. published", outcome, "published")
+    if got is not None:
+        cdf = got.prediction_value.get_cdf()
+        check("5. median kept", round(bot_module._quantile(got.prediction_value, 0.5), 1), 0.5)
+        above = 1 - cdf[-1].percentile
+        below = cdf[0].percentile
+        # P90 is +25 and P10 is -22, both past the bounds: more than 10% out on each side.
+        check("5. mass above the upper bound kept", 0.10 < above < 0.20, True)
+        check("5. mass below the lower bound kept", 0.10 < below < 0.20, True)
+
+    print("\n6. the same wide baseline in the mixture with the models")
+    member = bot_module.SmoothDistribution.build(
+        [bot_module.Percentile(percentile=p / 100, value=v) for p, v in FakeBaseline.percentiles.items()],
+        question(), method="pchip", widen=1.0,
+    )
+    _, note = await bare_bot()._blend_market_baseline(question(), member)
+    check("6. mixed", note.startswith("Published as a mixture"), True)
+
+
+class WideBaseline(FakeBaseline):
+    percentiles = {1: -48.0, 5: -31.0, 10: -22.0, 25: -9.5, 50: 0.5, 75: 11.0, 90: 25.0, 95: 37.0, 99: 85.0}
+
 
 if __name__ == "__main__":
     asyncio.run(main())

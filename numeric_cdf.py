@@ -165,6 +165,39 @@ class PooledDistribution(NumericDistribution):
         return list(self.declared_percentiles)
 
 
+def within_library_reach(percentiles: list[Percentile], question) -> list[Percentile]:
+    """
+    Moves declared percentiles that lie more than twice the bound range past
+    a bound back inside that reach, keeping them past the bound and in order.
+
+    forecasting-tools 0.3.1 refuses any percentile past lower - 2 x range or
+    upper + 2 x range (NumericDistribution._check_too_far_from_bounds), even
+    on an open bound. Only the mass past the bound reaches Metaculus, and
+    that is the percentile's height, which stays; its position only shapes
+    the slope of the interpolation at the bound. Points past 1.9 x range are
+    squashed monotonically into the next 0.09 x range.
+    """
+    lo, hi = float(question.lower_bound), float(question.upper_bound)
+    span = hi - lo
+    if not span > 0:
+        return list(percentiles)
+    room = 0.09 * span
+
+    def squash(excess: float) -> float:
+        return room * excess / (excess + room)
+
+    cap_hi, cap_lo = hi + 1.9 * span, lo - 1.9 * span
+    out = []
+    for p in percentiles:
+        v = float(p.value)
+        if v > cap_hi:
+            v = cap_hi + squash(v - cap_hi)
+        elif v < cap_lo:
+            v = cap_lo - squash(cap_lo - v)
+        out.append(p if v == p.value else Percentile(percentile=p.percentile, value=v))
+    return out
+
+
 class SmoothDistribution(NumericDistribution):
     # "pchip" runs the cubic through the declared percentiles and the bound
     # anchors. With only P10 to P90 declared, its slope at an open bound can
@@ -193,7 +226,7 @@ class SmoothDistribution(NumericDistribution):
         widen_low: float | None = None,
         integer: bool = False,
     ) -> SmoothDistribution:
-        base = NumericDistribution.from_question(percentiles, question)
+        base = NumericDistribution.from_question(within_library_reach(percentiles, question), question)
         return cls(**base.model_dump(), method=method, widen=widen, widen_low=widen_low, integer=integer)
 
     def _stretched(self, declared: list[Percentile]) -> list[Percentile]:

@@ -72,13 +72,23 @@ async def main() -> None:
     q = question()
     forecast = members_forecast(q)
 
-    # 1. The case of 2026-11-30: a baseline far outside the bounds. The members'
-    # forecast is published unchanged, with no note, and nothing is raised.
+    # 1. The case of 2026-11-30: a baseline whose tails reach far past the
+    # bounds. Until 2026-12-05 the library refused it and the members' forecast
+    # stood; numeric_cdf.within_library_reach now pulls the far tails in, so it
+    # blends (issue #5).
     wide = baseline((-51.74, -34.47, -25.7, -16.51, -9.17, -3.83, 1.67, 7.45, 13.82, 20.51, 32.38, 46.59, 90.79))
     got, note = await blend(q, forecast, wide)
+    assert got is not forecast and note.startswith("Published as a mixture"), "a wide baseline must blend"
+    print("ok baseline with tails far past the bounds: blended")
+
+    # 1b. A baseline the library still refuses (no percentile within the bounds
+    # plus 25%): the members' forecast is published unchanged, with no note,
+    # and nothing is raised.
+    off = baseline((30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 90, 200))
+    got, note = await blend(q, forecast, off)
     assert got is forecast, "a baseline the library refuses must leave the members' forecast in place"
     assert note == "", f"no blend note without a blend: {note!r}"
-    print("ok baseline far outside the bounds: the members' forecast stands")
+    print("ok baseline the library refuses: the members' forecast stands")
 
     # 2. A sane baseline still blends, as before.
     sane = baseline((-8, -5.5, -4, -2.5, -1.5, -0.7, 0, 0.7, 1.5, 2.5, 4, 5.5, 8))
