@@ -193,6 +193,11 @@ jobs:
           # container with no network); off by default. The step above sets
           # CC_CODE_TOOL_SELFTEST, which keeps it off when the sandbox failed.
           CC_CODE_TOOL: ${{ vars.CC_CODE_TOOL }}
+          # Each agent call's full transcript (search results, fetched pages,
+          # code output, the text), one file per call, kept with the reports:
+          # for the audit of numbers the agent read but did not use.
+          CC_EVENTS_DIR: logs/cc_events
+          AGENT_EVENTS_DIR: logs/agent_events
           # Tournaments outside FutureEval, run Claude-only (Anthropic key),
           # comma-separated modes, e.g. "market_pulse,animal_futures".
           EXTRA_MODES: ${{ vars.EXTRA_MODES }}

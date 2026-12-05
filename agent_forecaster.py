@@ -272,6 +272,26 @@ def _to_param(block: Any) -> dict:
     return data
 
 
+_OPAQUE_KEYS = ("signature", "encrypted_content", "encrypted_index")
+
+
+def _strip_opaque(value: Any) -> Any:
+    """A copy without opaque fields (thinking signatures, encrypted search
+    content, redacted thinking, base64 documents): unreadable bytes an audit
+    has no use for. A fetched page's text ("data" of a text source) stays."""
+    if isinstance(value, list):
+        return [_strip_opaque(v) for v in value]
+    if isinstance(value, dict):
+        opaque_data = value.get("type") in ("redacted_thinking", "base64")
+        out = {}
+        for k, v in value.items():
+            if isinstance(v, str) and (k in _OPAQUE_KEYS or (k == "data" and opaque_data)):
+                continue
+            out[k] = _strip_opaque(v)
+        return out
+    return value
+
+
 def _final_text(blocks: list[dict]) -> str:
     """Text written after the last tool call; all the text if that part is empty."""
     last_tool = -1
@@ -447,6 +467,26 @@ class AgentForecaster:
                 if isinstance(c, dict) and c.get("error_code"):
                     s["search_errors"].append(c["error_code"])
 
+    def _keep_events(self, live: dict, s: dict) -> None:
+        """AGENT_EVENTS_DIR: every block Claude's responses held (searches, fetched
+        pages, code and its output, the text), in a file of its own per call, for
+        audits of what the agent read against what it wrote. Opaque fields
+        (signatures, encrypted search content) are dropped."""
+        folder = (os.getenv("AGENT_EVENTS_DIR") or "").strip()
+        blocks = live.get("blocks") or []
+        if not folder or not blocks:
+            return
+        name = (f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S}_{self.api_model}_{self.effort}"
+                f"_{os.getpid()}_{len(self.calls)}.json")
+        try:
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
+                json.dump({"question": s.get("question"), "kind": s.get("kind"),
+                           "blocks": _strip_opaque(blocks)}, fh, ensure_ascii=False)
+            s["events_file"] = name
+        except (OSError, TypeError, ValueError) as exc:
+            logger.warning(f"Could not write the events of a call to {folder}: {exc}")
+
     def _log(self, s: dict) -> None:
         self.calls.append(s)
         cost = s.get("cost_usd")
@@ -512,6 +552,7 @@ class AgentForecaster:
             s["outcome"] = "timeout" if timed_out else f"error: {type(exc).__name__}: {str(exc)[:300]}"
             s["seconds"] = round(time.monotonic() - start, 1)
             s["cost_usd"] = self._cost(s)
+            self._keep_events(live, s)
             self._log(s)
             if timed_out:
                 raise TimeoutError(f"{self.model} passed its {self.time_limit_s}s limit") from None
@@ -521,6 +562,7 @@ class AgentForecaster:
         s["cost_usd"] = self._cost(s)
         s["answer_chars"] = len(text)
         s["answer_tail"] = text[-600:]
+        self._keep_events(live, s)
         self._log(s)
         return text
 
@@ -553,6 +595,7 @@ class AgentForecaster:
         s["stop_reasons"].append(msg.stop_reason)
         self._add_usage(s, msg.usage)
         blocks = [_to_param(b) for b in msg.content]
+        live.setdefault("blocks", []).extend(blocks)
         self._read_blocks(s, blocks)
         if msg.stop_reason == "refusal":
             details = getattr(msg, "stop_details", None)
