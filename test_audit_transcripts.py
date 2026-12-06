@@ -80,6 +80,16 @@ check("12. source word, estimate word, no label; answer block left out",
       (o["stated"], o["from_tools"], o["labelled_source"], o["labelled_estimate"], o["unlabelled"]) == (4, 1, 1, 1, 1)
       and o["unlabelled_lines"] and o["unlabelled_lines"][0].startswith("30,500"), o)
 
+NOISY = ('  File "/usr/lib/python3.11/asyncio/runners.py", line 190, in run\n'
+         "meta-og:image:width: 1200\n"
+         "See [814] and [12](https://x.org/a) and devex.com/news/the-race-100144) and id KX-26JUL-27JAN01.\n"
+         "Odds: Bruno 40.1%, a fall of -3.2% and 2,345 votes.")
+read, missing, lines_ = at.unused_numbers([NOISY], "Nothing here.")
+joined = " ".join(lines_)
+check("13. noise left out (traceback, meta, citations, cut URL, slug ids)",
+      not any(t in joined.split("::")[0] for t in ("190", "1200", "814", "100144", "27")), lines_)
+check("14. real numbers kept, a negative one too", all(t in joined for t in ("40.1%", "-3.2%", "2,345")), lines_)
+
 report, totals = at.audit([WORK], 8)
 check("10. both formats audited from a folder", totals["calls"] == 2 and "api.json" in report and "cc.jsonl" in report,
       totals)

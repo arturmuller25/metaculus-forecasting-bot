@@ -33,7 +33,14 @@ NUM_RE = re.compile(r"(?<![\w.])[-+]?\d{1,3}(?:,\d{3})+(?:\.\d+)?%?|(?<![\w.])[-
 ARITH_RE = re.compile(
     r"(?P<a>\d[\d,]*(?:\.\d+)?)\s*(?P<op>[x×*/÷])\s*(?P<b>\d[\d,]*(?:\.\d+)?)\s*(?:=|≈|~=|is about|is)\s*(?P<c>\d[\d,]*(?:\.\d+)?)",
     re.IGNORECASE)
-URL_RE = re.compile(r"\b(?:https?://|www\.)\S+|\bHTTP \d{3}\b", re.IGNORECASE)
+URL_RE = re.compile(
+    r"\b(?:https?://|www\.)\S+|\bHTTP \d{3}\b"
+    r"|\S*\.(?:com|org|net|gov|edu|int|io|co|uk|br|de|fr|it)/\S*"  # a URL cut before its scheme
+    r"|\[\d+\]|\[\d+\]\([^)]*\)"  # citation markers: [12] and [12](link)
+    r"|[\w-]*\d[\w-]*-\w[\w-]*|\w+-[\w-]*\d[\w-]*",  # slugs, ids and dates joined by hyphens (not "-3.2%")
+    re.IGNORECASE)
+# Lines that carry no evidence: tracebacks, page metadata, image sizes.
+NOISE_LINE_RE = re.compile(r'^\s*(File "|Traceback|line \d+|meta-|og:|twitter:)|\bline \d+, in\b', re.IGNORECASE)
 RATE_RE = re.compile(r"\b(?P<n>\d+)\s+(?:of|out of)\s+(?:the\s+)?(?:last\s+)?(?P<d>\d+)\b", re.IGNORECASE)
 
 
@@ -151,6 +158,8 @@ def unused_numbers(results: Iterable[str], answer: str) -> tuple[int, int, list[
     total = missing = 0
     for text in results:
         for line in text.splitlines():
+            if NOISE_LINE_RE.search(line):
+                continue
             line_missing = []
             for m in NUM_RE.finditer(URL_RE.sub(" ", line)):
                 tok = m.group()
