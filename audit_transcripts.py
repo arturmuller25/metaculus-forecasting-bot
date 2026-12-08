@@ -35,7 +35,7 @@ ARITH_RE = re.compile(
     re.IGNORECASE)
 URL_RE = re.compile(
     r"\b(?:https?://|www\.)\S+|\bHTTP \d{3}\b"
-    r"|\S*\.(?:com|org|net|gov|edu|int|io|co|uk|br|de|fr|it)/\S*"  # a URL cut before its scheme
+    r"|\S*\.[a-z]{2,6}/\S*"  # a URL cut before its scheme (any top-level domain)
     r"|\[\d+\]|\[\d+\]\([^)]*\)"  # citation markers: [12] and [12](link)
     r"|[\w-]*\d[\w-]*-\w[\w-]*|\w+-[\w-]*\d[\w-]*",  # slugs, ids and dates joined by hyphens (not "-3.2%")
     re.IGNORECASE)
@@ -184,12 +184,13 @@ ANSWER_BLOCK_RE = re.compile(r"^\s*(percentile\s+\d+|probability|option\b|\"?[^:
 SENTENCE_RE = re.compile(r"(?:[^.!?\n]|\.(?=\d))+(?:[.!?]|\n|$)")  # a decimal point does not end a sentence
 # Words that say where a number came from (idea 3 of the open-code review).
 SOURCE_LABEL_RE = re.compile(
-    r"https?://|\baccording to\b|\bper (the )?[A-Z]|\breport(s|ed)?\b|\bpublished\b|\bshows?\b|\bdata\b|"
+    r"https?://|\[link\]|\baccording to\b|\bper (the )?[A-Z]|\breport(s|ed)?\b|\bpublished\b|\bshows?\b|\bdata\b|"
     r"\bsource\b|\bbriefing\b|\bresearch\b|\bopened\b|\bfrom the\b|\bstatement\b|\brelease\b|\bfiling\b",
     re.IGNORECASE)
 ESTIMATE_LABEL_RE = re.compile(
     r"\bestimat|\bassum|\bguess|\broughly\b|\bapproximately\b|~|\bfrom memory\b|\brecall\b|\bunverified\b|"
-    r"\bunconfirmed\b|\bmy (prior|view|sense)\b|\bI (think|expect|believe)\b|\bplausibl|\bprobably\b",
+    r"\bunconfirmed\b|\bmy (prior|view|sense|estimate)\b|\bI (think|expect|believe)\b|\bplausibl|\bprobably\b"
+    r"|\bI(?:'d| would)? (?:put|give|assign|set|place)\b|\bthat gives\b",
     re.IGNORECASE)
 
 
@@ -206,6 +207,8 @@ def number_origins(results: Iterable[str], answer: str, lines: int = 8) -> dict:
         for m in NUM_RE.finditer(URL_RE.sub(" ", text)):
             tool_numbers |= _forms(m.group())
     body = "\n".join(ln for ln in answer.splitlines() if not ANSWER_BLOCK_RE.match(ln))
+    # Links become a marker before the split: a domain's dot must not end a sentence, and a link names a source.
+    body = URL_RE.sub(" [link] ", body)
     out = {"stated": 0, "from_tools": 0, "not_from_tools": 0, "labelled_source": 0, "labelled_estimate": 0,
            "unlabelled": 0, "unlabelled_lines": []}
     seen: set[str] = set()
@@ -239,6 +242,11 @@ def number_origins(results: Iterable[str], answer: str, lines: int = 8) -> dict:
 def bad_arithmetic(answer: str) -> list[str]:
     out = []
     for m in ARITH_RE.finditer(answer):
+        # One term of a sum or difference ("0.75 × 0.70 + 0.25 × 0.35 ≈ 61%") is not the whole computation.
+        before = answer[max(0, m.start() - 3):m.start()].strip()
+        after = answer[m.end("b"):m.start("c")]
+        if before.endswith(("+", "-", "−")) or re.search(r"[+\-−]\s*\d", after):
+            continue
         try:
             a, b, c = (float(m.group(k).replace(",", "")) for k in ("a", "b", "c"))
         except ValueError:

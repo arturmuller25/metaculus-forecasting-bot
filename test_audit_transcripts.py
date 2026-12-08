@@ -90,6 +90,12 @@ check("13. noise left out (traceback, meta, citations, cut URL, slug ids)",
       not any(t in joined.split("::")[0] for t in ("190", "1200", "814", "100144", "27")), lines_)
 check("14. real numbers kept, a negative one too", all(t in joined for t in ("40.1%", "-3.2%", "2,345")), lines_)
 
+check("15. a term of a sum is not checked alone", at.bad_arithmetic("That gives 0.75 × 0.70 + 0.25 × 0.35 ≈ 61%.") == [])
+check("16. a wrong product still flagged", len(at.bad_arithmetic("So 0.25 × 0.35 ≈ 0.61 here.")) == 1)
+o = at.number_origins([], "See gov.cn/page/202609/1371459.\nI put an extension at about 70%.\nWithout it, 35%.")
+check("17. cut URL of any domain left out; 'I put' marks an estimate",
+      (o["stated"], o["labelled_estimate"], o["unlabelled"]) == (2, 1, 1), o)
+
 report, totals = at.audit([WORK], 8)
 check("10. both formats audited from a folder", totals["calls"] == 2 and "api.json" in report and "cc.jsonl" in report,
       totals)
