@@ -575,8 +575,19 @@ def test_parse_titular():
     assert sb.parse_titular("agent_weight_2@2026-11-20") == {g: ("agent_weight_2", d20) for g in vs.GROUPS_ALL}
     assert sb.parse_titular(["agent_weight_2:binary,multiple_choice@2026-11-20", "one_pass@2026-11-21"]) == {
         "binary": ("agent_weight_2", d20), "multiple_choice": ("agent_weight_2", d20), NUM: ("one_pass", d21)}
+    # A later titular on the same group follows the earlier one (the chain); each question is
+    # rebuilt with the one in effect when it was published, and challengers face the latest.
+    chained = sb.parse_titular(["widen_1.05:numeric+discrete@2026-12-09T18:30", "one_pass@2026-11-30"])
+    late = sb.start_of("2026-12-09T18:30")
+    assert chained == {NUM: ("widen_1.05", late)}
+    assert chained.chain[NUM] == [("one_pass", sb.start_of("2026-11-30")), ("widen_1.05", late)]
+    item = {"group": NUM}
+    for at, name in ((sb.start_of("2026-11-29"), "today"), (sb.start_of("2026-12-01"), "one_pass"),
+                     (sb.start_of("2026-12-09T18:00"), "one_pass"), (late, "widen_1.05")):
+        assert sb.published_by(chained, {**item, "published_at": at}) == name, (at, name)
+    assert "widen_1.05 on numeric+discrete since 2026-12-09 (after one_pass from 2026-11-30)" in sb.titular_label(chained)
     for bad in ("one_pass", "nope@2026-11-20", "one_pass:binary@2026-11-20", "today@2026-11-20",
-                ["one_pass@2026-11-20", "widen_1.05@2026-11-21"], ["agent_alone@2026-11-20", "extremize_1.2@2026-11-21"]):
+                ["one_pass@2026-11-20", "widen_1.05@2026-11-20"], ["agent_alone@2026-11-20", "extremize_1.2@2026-11-20"]):
         try:
             sb.parse_titular(bad)
             raise AssertionError(f"accepted {bad!r}")

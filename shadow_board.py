@@ -303,9 +303,20 @@ async def score_case(case: vs.Case, chosen: tuple[vs.Variant, ...]) -> dict:
     return item
 
 
-# question group -> (the variant production publishes there, since when);
-# a group not in it publishes today's pool.
-Titular = dict[str, tuple[str, float]]
+class Titular(dict):
+    """
+    question group -> (the variant production publishes there now, since
+    when); a group not in it publishes today's pool. `chain` keeps, per
+    group, every titular it had in order, (variant, since), so a question is
+    rebuilt with the one in effect when it was published: on 2026-12-09
+    widen_1.05 followed one_pass on numeric questions, and without the chain
+    the questions between the two promotions would fail the assembly proof.
+    A plain dict works too, as a chain of one.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.chain: dict[str, list[tuple[str, float]]] = {}
 
 
 def titular_of(titular: Titular, group: str) -> tuple[str, float | None]:
@@ -313,9 +324,16 @@ def titular_of(titular: Titular, group: str) -> tuple[str, float | None]:
 
 
 def published_by(titular: Titular, item: dict) -> str:
-    """The variant production published on this question: its group's titular from the promotion on, today's pool before."""
-    name, since = titular_of(titular, item["group"])
-    return name if since is not None and item["published_at"] >= since else vs.TODAY.name
+    """The variant production published on this question: the titular in effect at its publication, today's pool before any."""
+    chain = getattr(titular, "chain", {}).get(item["group"])
+    if not chain:
+        name, since = titular_of(titular, item["group"])
+        chain = [(name, since)] if since is not None else []
+    name = vs.TODAY.name
+    for variant, since in chain:
+        if item["published_at"] >= since:
+            name = variant
+    return name
 
 
 def prove(items: list[dict], titular: Titular, window_start: float) -> dict:
@@ -512,7 +530,10 @@ def fmt_share(r: dict) -> str:
 def titular_label(titular: Titular) -> str:
     if not titular:
         return vs.TODAY.name
-    parts = [f"{name} on {g} since {day_of(since)}" for g, (name, since) in sorted(titular.items())]
+    parts = []
+    for g, (name, since) in sorted(titular.items()):
+        before = [f"{n} from {day_of(s)}" for n, s in getattr(titular, "chain", {}).get(g, [])[:-1]]
+        parts.append(f"{name} on {g} since {day_of(since)}" + (f" (after {', '.join(before)})" if before else ""))
     return "; ".join(parts) + f"; {vs.TODAY.name} elsewhere"
 
 
@@ -579,11 +600,13 @@ def render(notes: list[str], skipped: list[dict], proof: dict, rows: list[dict],
 
 def parse_titular(specs: str | list[str]) -> Titular:
     """
-    The titular from --titular values: 'today', 'NAME@YYYY-MM-DD' (NAME on
-    every group it changes) or 'NAME:GROUP[,GROUP]@YYYY-MM-DD' (on those).
-    A group takes one variant.
+    The titular from --titular values: 'today', 'NAME@DATE' (NAME on every
+    group it changes) or 'NAME:GROUP[,GROUP]@DATE' (on those). DATE is a day
+    (YYYY-MM-DD) or a UTC moment (YYYY-MM-DDTHH:MM). A group takes one
+    variant at a time; a later date puts a new titular after the earlier one
+    (the chain), and the latest is the one challengers face.
     """
-    titular: Titular = {}
+    titular = Titular()
     for spec in [specs] if isinstance(specs, str) else specs:
         head, _, day = spec.partition("@")
         name, _, listed = head.partition(":")
@@ -600,9 +623,13 @@ def parse_titular(specs: str | list[str]) -> Titular:
         for g in groups:
             if g not in v.groups:
                 raise SystemExit(f"--titular: {name} does not change {g!r}; its groups: {', '.join(v.groups)}")
-            if g in titular:
-                raise SystemExit(f"--titular: {g} has two titulars ({titular[g][0]} and {name}); a group publishes one variant")
-            titular[g] = (name, start_of(day))
+            since = start_of(day)
+            chain = titular.chain.setdefault(g, [])
+            if any(s == since for _, s in chain):
+                raise SystemExit(f"--titular: {g} has two titulars from the same moment; a group publishes one variant at a time")
+            chain.append((name, since))
+            chain.sort(key=lambda t: t[1])
+            titular[g] = chain[-1]
     return titular
 
 

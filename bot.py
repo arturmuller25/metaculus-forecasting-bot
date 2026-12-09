@@ -622,12 +622,17 @@ class ForecasterBot(ForecastBot):
         # the median scored +5.74 peer points per question over the library's
         # linear interpolation (90% CI +0.10 to +11.86), in line with a public
         # replay on 97 questions (+4.92). NUMERIC_CDF=linear and
-        # NUMERIC_WIDEN=1 restore the library's construction.
+        # NUMERIC_WIDEN=1 restore the library's construction. The 15% came
+        # from the sample that chose it; outside it the pool lost -1.25 per
+        # question with it [-2.34; -0.06], n=147 (resultados_2026-12-09
+        # /revisao), and on the shadow board of 2026-12-09 widening 5% beat
+        # 15% by +0.88 [-0.54; +2.13] on 31 numeric questions from 11-15 on
+        # (P 0.60, largest win 8% of the gain): promoted to 1.05.
         self._cdf_method = (os.getenv("NUMERIC_CDF") or "").strip() or "pchip"
         if self._cdf_method not in ("pchip", "pchip-body", "linear"):
             logger.warning(f"Unknown NUMERIC_CDF {self._cdf_method!r}; using pchip")
             self._cdf_method = "pchip"
-        self._cdf_widen = _env_float("NUMERIC_WIDEN", 1.15)
+        self._cdf_widen = _env_float("NUMERIC_WIDEN", 1.05)
         logger.info(f"Numeric CDF: {self._cdf_method}, widen {self._cdf_widen}")
 
         # Passes of the library's standardization over the pooled numeric

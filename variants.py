@@ -239,11 +239,28 @@ async def sonnet_alone(case: Case) -> list[float]:
     return await _pool(case, [answered(case)[sonnet_member(case)]])
 
 
+# NUMERIC_POOL_PASSES=1 in production from this day (the one_pass titular).
+ONE_PASS_SINCE = "2026-11-30"
+
+
+def _one_pass_then(case: Case) -> bool:
+    """Whether production pooled this question's numeric CDF with one standardization pass."""
+    from datetime import datetime, timezone
+
+    since = datetime.fromisoformat(ONE_PASS_SINCE).replace(tzinfo=timezone.utc).timestamp()
+    return case.row["published_at"] >= since
+
+
 def widened(k: float) -> Callable[[Case], Awaitable[list[float]]]:
+    # The passes follow production's (one from ONE_PASS_SINCE on), so a
+    # width variant changes the width alone; widen_1.05 became the numeric
+    # titular after one_pass on 2026-12-09 and has to rebuild what was
+    # published with both.
     async def build(case: Case) -> list[float]:
         import forecast_replay as fr
 
-        cdf = await fr.published_cdf(_points(case.members.values()), case.question, integer=case.integer, widen=k)
+        cdf = await fr.published_cdf(_points(case.members.values()), case.question, integer=case.integer, widen=k,
+                                     one_pass=_one_pass_then(case))
         return [float(x) for x in cdf]
 
     return build

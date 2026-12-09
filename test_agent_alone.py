@@ -181,6 +181,10 @@ main._claude_code = lambda specs, what: [FakeClaudeCode(s) for s in specs]
 def fresh(env: dict) -> None:
     for name in CONFIG_NAMES + tuple(CLAUDE_ONLY):
         os.environ.pop(name, None)
+    # The rebuild checks read today's pool, built at the width of before
+    # 2026-12-09; production's 1.05 since then is the shadow board's
+    # widen_1.05 titular, so these runs keep 1.15.
+    os.environ["NUMERIC_WIDEN"] = "1.15"
     os.environ.update(env)
     anthropic_credit.reset()
     capture.rows.clear()

@@ -48,6 +48,10 @@ dotenv.load_dotenv = lambda *a, **k: False  # nothing from a .env file enters th
 # The production defaults of every setting the numeric path reads.
 for name in ("NUMERIC_POOL_PASSES", "NUMERIC_CDF", "NUMERIC_WIDEN", "NUMERIC_STEPS", "MARKET_BASELINE_WEIGHT"):
     os.environ.pop(name, None)
+# today's path (forecast_replay.published_cdf) builds at the width of before
+# 2026-12-09; production's 1.05 since then is read through the shadow
+# board's titular chain (widen_1.05), so the passes are checked at 1.15.
+os.environ["NUMERIC_WIDEN"] = "1.15"
 
 import numpy as np  # noqa: E402
 from forecasting_tools import (  # noqa: E402
