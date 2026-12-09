@@ -34,7 +34,7 @@ CONFIG_NAMES = ("ENSEMBLE_MODELS", "ENSEMBLE", "AGENT_MEMBER", "AGENT_MEMBER_SPE
                 "RESERVE_MODEL", "SHADOW_MODELS", "DIRECT_ANTHROPIC", "ANTHROPIC_FALLBACK", "EVIDENCE_PACKET",
                 "MARKET_QUERY", "GAP_FILL", "SUPERVISOR", "RESEARCH_PROVIDERS", "FORECAST_MODEL", "RESEARCH_MODEL",
                 "PARSER_MODEL", "RUN_DEADLINE_S", "PANEL_SHARE", "AGENT_ALONE", "MARKET_BASELINE_WEIGHT",
-                "NUMERIC_POOL_PASSES", "GITHUB_ACTIONS")
+                "NUMERIC_POOL_PASSES", "GITHUB_ACTIONS", "AGENT_TWICE")
 SONNET, SOL = "openrouter/anthropic/claude-sonnet-5.5", "openrouter/openai/gpt-6.2-sol"
 OPUS_AGENT, SONNET_AGENT = "agent/claude-opus-5-5@xhigh", "agent/claude-sonnet-5-5@xhigh"
 CC_OPUS_AGENT = "claudecode-agent/claude-opus-5-5@xhigh"
@@ -129,8 +129,16 @@ async def fake_general(self, prompt, *args, **kwargs):
     return TEXTS["sol"]
 
 
+AGENT_QUEUE: list = []  # section 3: what each agent call answers, in order ("error" fails it)
+
+
 async def fake_agent(self, prompt):
     calls.append(self.record_name)
+    if AGENT_QUEUE:
+        text = AGENT_QUEUE.pop(0)
+        if text == "error":
+            raise RuntimeError("overloaded_error: the API is overloaded")
+        return OPENED_LINE + text
     how = plan["agent"]
     if how == "error":
         raise RuntimeError("overloaded_error: the API is overloaded")
@@ -470,6 +478,123 @@ check("2j. shadow_board: the assembly proof passes on every question",
 check("2j. shadow_board: members_pool scored on each",
       sorted((i["post_id"], "members_pool" in i["scores"], i["benched"]) for i in board["items"]),
       sorted((p, True, [SONNET_DIRECT]) for p in (46570, 46563, 46562, COUNT_POST)))
+
+# ----------------------------------------------------------------------------
+# 3. AGENT_TWICE: a second agent run on numeric and discrete questions
+# ----------------------------------------------------------------------------
+print("\n3. AGENT_TWICE")
+WORK3 = os.path.join(WORK, "twice")
+LOG3 = os.path.join(WORK3, "run1", "forecasts.jsonl")
+bot_module.FORECAST_LOG = LOG = LOG3
+TWICE_NAME = OPUS_AGENT + bot_module.TWICE_SUFFIX
+
+
+def cdf_of(text: str, q, integer: bool):
+    return numeric_cdf.SmoothDistribution.build(bot_module._parse_percentile_lines(text), q, method=b._cdf_method,
+                                                widen=b._cdf_widen, integer=integer)
+
+
+fresh({**ALONE, "AGENT_TWICE": "0"})
+b = main.build_bot(False, 1)
+check("3a. AGENT_TWICE=0: off", b._agent_twice, False)
+fresh({**PRODUCTION, "AGENT_TWICE": "1"})
+b = main.build_bot(False, 1)
+check("3a. AGENT_TWICE=1 without AGENT_ALONE: off", b._agent_twice, False)
+fresh({**ALONE, "AGENT_TWICE": "1"})
+b = main.build_bot(False, 1)
+check("3a. AGENT_TWICE=1 with AGENT_ALONE: on", b._agent_twice, True)
+
+published3: dict[int, list[float]] = {}
+for post in (46563, 46562, COUNT_POST):
+    q = fr.question_object(rows[post])
+    first, second_text = "facts\n" + block(q, 0.0), "facts\n" + block(q, 0.15)
+    AGENT_QUEUE[:] = [first, second_text]
+    TEXTS["sonnet"] = "analysis\n" + block(q, 0.2)
+    TEXTS["sol"] = TEXTS["sonnet"]
+    calls.clear()
+    pred = asyncio.run(b._run_forecast_on_numeric(q, "research"))
+    check(f"3b. {post}: the agent was asked twice", calls.count(OPUS_AGENT), 2)
+    integer = post == COUNT_POST
+    want = asyncio.run(b._aggregate_predictions([cdf_of(first, q, integer), cdf_of(second_text, q, integer)], q))
+    if b._numeric_pool_passes == 1:
+        want = numeric_cdf.PooledDistribution.of(want)
+    got_cdf = [p.percentile for p in pred.prediction_value.get_cdf()]
+    want_cdf = [p.percentile for p in want.get_cdf()]
+    check(f"3c. {post}: published = the two runs combined like two members",
+          max(abs(a - c) for a, c in zip(got_cdf, want_cdf)) < 1e-12, True)
+    one = [p.percentile for p in cdf_of(first, q, integer).get_cdf()]
+    check(f"3c. {post}: and not the first run alone", max(abs(a - c) for a, c in zip(got_cdf, one)) > 1e-3, True)
+    check(f"3d. {post}: the comment leads with the two runs", pred.reasoning.startswith(
+        f"Published: the agent {OPUS_AGENT} alone (AGENT_ALONE), two independent runs"), True)
+    check(f"3d. {post}: both runs' answers follow, the header once",
+          (pred.reasoning.count("Published:"), f"### {TWICE_NAME} forecast" in pred.reasoning), (1, True))
+    check(f"3e. {post}: records", sorted([r["role"], r["model"]] for r in records(post)),
+          sorted([["member", OPUS_AGENT], ["member", TWICE_NAME], ["benched", SONNET_DIRECT], ["shadow", SOL]]))
+    top = asyncio.run(NumericReport.aggregate_predictions([pred.prediction_value], q))
+    published3[post] = [p.percentile for p in top.get_cdf()]
+
+# The second run fails: one run published, as before.
+q = fr.question_object(rows[46563])
+TEXTS["sonnet"] = TEXTS["sol"] = "analysis\n" + block(q, 0.2)
+AGENT_QUEUE[:] = ["facts\n" + block(q, 0.0), "error"]
+pred = asyncio.run(b._run_forecast_on_numeric(q, "research"))
+check("3f. second run fails: the first published alone",
+      max(abs(a - c) for a, c in zip([p.percentile for p in pred.prediction_value.get_cdf()],
+                                     [p.percentile for p in cdf_of("facts\n" + block(q, 0.0), q, False).get_cdf()])) < 1e-12,
+      True)
+check("3f. comment as before", pred.reasoning.startswith(f"Published: the forecast of the agent {OPUS_AGENT} alone"), True)
+check("3f. warning logged", bool(capture.has("second run gave no answer")), True)
+
+# The first run fails: the pool of the other members; the second run only a shadow.
+AGENT_QUEUE[:] = ["error", "facts\n" + block(q, 0.1)]
+qq = fr.question_object(dict(rows[46563], post_id=46999))
+qq.id_of_post = 46999
+pred = asyncio.run(b._run_forecast_on_numeric(qq, "research"))
+check("3g. first run fails: second recorded as a shadow, pool published",
+      sorted([r["role"], r["model"]] for r in records(46999)),
+      sorted([["member", SONNET_DIRECT], ["member", SOL], ["shadow", TWICE_NAME], ["shadow", SOL]]))
+check("3g. comment is the pool's", (pred.reasoning.startswith("Published:"), "Ensemble of 2 models" in pred.reasoning),
+      (False, True))
+
+# Binary and multiple choice: one run.
+AGENT_QUEUE.clear()
+TEXTS["agent"] = "facts\nProbability: 20%"
+calls.clear()
+asyncio.run(b._run_forecast_on_binary(question(301), "research"))
+check("3h. binary: the agent asked once", calls.count(OPUS_AGENT), 1)
+
+# live_score and shadow_board read the two-run records: the proof passes, and
+# agent_alone (the first run) is what the board compares the two runs with.
+by_post = ls.load_records(WORK3)
+folder3 = os.path.join(WORK3, "round")
+os.makedirs(os.path.join(folder3, "cache"), exist_ok=True)
+for post in published3:
+    with open(os.path.join(ROUND, "cache", f"post_{post}.json"), encoding="utf-8") as fh:
+        post_json = json.load(fh)
+    stamp = max(r["t"] for r in by_post[post]["run1"] if r["role"] == "member")
+    post_json["question"]["my_forecasts"] = {"latest": {"start_time": stamp + 30, "forecast_values": published3[post]}}
+    with open(os.path.join(folder3, "cache", f"post_{post}.json"), "w", encoding="utf-8") as fh:
+        json.dump(post_json, fh)
+    row = dict(rows[post])
+    qp = fr.question_object(row)
+    row.update({"published_at": stamp + 30, "published": published3[post]})
+    members, shadows, run = ls.pick_records(by_post[post], row["published_at"])
+    benched = ls.pick_benched(by_post[post], run, row["published_at"])
+    check(f"3i. {post}: members = both runs", sorted(members), sorted([OPUS_AGENT, TWICE_NAME]))
+    integer = ls.counts_in_steps(row["type"], qp)
+    case = vs.Case(project="test", row=row, question=qp, integer=integer,
+                   members={m: r["forecast"] for m, r in members.items()},
+                   shadows={m: r["forecast"] for m, r in shadows.items()},
+                   benched={m: r["forecast"] for m, r in benched.items()})
+    today = asyncio.run(vs.today(case))
+    check(f"3i. {post}: today rebuilds the published forecast",
+          max(abs(a - c) for a, c in zip(today, published3[post])) <= 0.011, True)
+    alone = asyncio.run(vs.agent_alone(case))
+    first_only = asyncio.run(ls.pooled_values([members[OPUS_AGENT]["forecast"]], row, qp, integer))
+    check(f"3i. {post}: agent_alone is the first run", max(abs(a - c) for a, c in zip(alone, first_only)) < 1e-12, True)
+board = asyncio.run(sb.run([f"test:{folder3}"], WORK3, ["today"]))
+check("3j. shadow_board: assembly proof passes with two runs",
+      (board["proof"]["all"]["questions"], board["proof"]["all"]["passed"]), (3, 3))
 
 print(f"\n{'All checks passed' if not failures else f'{failures} checks FAILED'}")
 sys.exit(1 if failures else 0)

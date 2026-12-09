@@ -156,6 +156,9 @@ jobs:
           # other members are still asked and recorded as "benched" (see
           # bot.py). Never in the Claude-only modes.
           AGENT_ALONE: ${{ vars.AGENT_ALONE }}
+          # "1" (with AGENT_ALONE) asks the agent a second, independent time
+          # on numeric and discrete questions and combines the two CDFs.
+          AGENT_TWICE: ${{ vars.AGENT_TWICE }}
           BINARY_BASE_RATE_AB: ${{ vars.BINARY_BASE_RATE_AB }}
           # When the Anthropic API refuses the agent for credit, the agent on
           # Claude Code takes its seat ("0" turns it off; empty spec: the

@@ -60,6 +60,8 @@ logger = logging.getLogger(__name__)
 
 # The error when no member (nor the reserve) answered a question.
 ALL_MODELS_FAILED = "every forecasting model failed on this question"
+# The record name of the agent's second run (AGENT_TWICE): "<agent>#2".
+TWICE_SUFFIX = "#2"
 
 
 # The base-rate lines of the binary prompt. The old one states a single rate
@@ -587,6 +589,16 @@ class ForecasterBot(ForecastBot):
         if self._agent_alone:
             logger.info("Agent alone (AGENT_ALONE=1): an Opus agent that answers is published alone; "
                         "the other members are asked and recorded as benched, never pooled")
+        # AGENT_TWICE=1 (with AGENT_ALONE): on numeric and discrete questions a
+        # second independent run of the agent, its CDF combined with the first
+        # by the members' rule (for two, their average: a mixture, whose log
+        # score is never below the mean of the two runs' scores). Measured on
+        # 39 numerics: two runs pooled minus one +1.27 [+0.40; +2.1] per
+        # question, again +1.29 on 9 Fall ones (resultados_2026-12-09/PLANO.md).
+        self._agent_twice = self._agent_alone and os.getenv("AGENT_TWICE", "0").strip() == "1"
+        if self._agent_twice:
+            logger.info("Agent twice (AGENT_TWICE=1): numeric and discrete questions get a second agent run, "
+                        f"recorded as <agent>{TWICE_SUFFIX} and combined with the first")
 
         # Research providers used in addition to the primary research model,
         # detected from the keys present or forced with RESEARCH_PROVIDERS.
@@ -956,13 +968,17 @@ class ForecasterBot(ForecastBot):
         # each one was pooled ("member") or sat out ("benched") is known only
         # once the agent has answered or failed.
         alone_on = self._agent_alone and agent_at is not None
+        # AGENT_TWICE=1: on numeric and discrete questions the agent answers a
+        # second time, independently, and when both runs publish alone their
+        # CDFs are combined like two members (_twice_numeric).
+        twice = alone_on and self._agent_twice and isinstance(question, NumericQuestion)
 
-        async def ask(name: str, llm: GeneralLlm, role: str) -> tuple[str, Any, str] | None:
+        async def ask(name: str, llm: GeneralLlm, role: str, suffix: str = "") -> tuple[str, Any, str] | None:
             try:
                 answer = await llm.invoke(prompt)
                 # A member with a fallback model (main._ClaudeCodeFirst) says
                 # which of the two answered: recorded and pooled under it.
-                name = getattr(answer, "answered_by", name)
+                name = getattr(answer, "answered_by", name) + suffix
                 # Metaculus rejects a comment with a null character (three
                 # numeric questions lost their comment that way in 2026-10/11).
                 text = answer.replace("\x00", "")
@@ -975,7 +991,7 @@ class ForecasterBot(ForecastBot):
                 logger.warning(f"{name} ({role}): answer could not be parsed")
                 self.model_failures[f"{name} ({role})"] = self.model_failures.get(f"{name} ({role})", 0) + 1
                 return None
-            if role != "reserve" and not (alone_on and role == "member"):
+            if role not in ("reserve", "second") and not (alone_on and role == "member"):
                 _record(question, name, role, prediction, _agent_fields(name, role, text))
             return name, prediction, text
 
@@ -987,13 +1003,16 @@ class ForecasterBot(ForecastBot):
         if self._cc_shadows:
             self._cc_research[question.id_of_question] = research
         reserve = [self._reserve] if self._reserve is not None else []
+        second_ask = [ask(members[agent_at][0], members[agent_at][1], "second", TWICE_SUFFIX)] if twice else []
         results = await asyncio.gather(
             *(ask(name, llm, "member") for name, llm in members),
             *(ask(name, llm, "reserve") for name, llm in reserve),
+            *second_ask,
             *(ask(name, llm, "shadow") for name, llm in quick),
         )
         answers = [r for r in results[: len(members)] if r is not None]
         spare = results[len(members)] if reserve else None
+        second = results[len(members) + len(reserve)] if twice else None
         alone = None
         if alone_on:
             agent = results[agent_at]
@@ -1002,6 +1021,15 @@ class ForecasterBot(ForecastBot):
             for r in answers:
                 role = "member" if alone is None or r is alone else "benched"
                 _record(question, r[0], role, r[1], _agent_fields(r[0], role, r[2]))
+        if second is not None:
+            # Published with the first run only when both are Opus agents that
+            # answered; otherwise kept as a shadow, never pooled.
+            role = "member" if alone is not None and _publishes_alone(second[0]) else "shadow"
+            _record(question, second[0], role, second[1], _agent_fields(second[0], role, second[2]))
+            if role == "shadow":
+                second = None
+        elif twice:
+            logger.warning(f"{question.page_url}: the agent's second run gave no answer; one run published")
         if alone is not None:
             if spare is not None:
                 _record(question, spare[0], "shadow", spare[1])
@@ -1011,14 +1039,19 @@ class ForecasterBot(ForecastBot):
                 + (f"; benched (recorded, not pooled): {', '.join(f'{n} {_short(p)}' for n, p, _ in benched)}"
                    if benched else "; no other member answered")
                 + (f"; reserve {spare[0]} recorded as a shadow" if spare is not None else "")
+                + (f"; a second run {second[0]} {_short(second[1])} combined with it" if second is not None else "")
             )
             header = (
-                f"Published: the forecast of the agent {alone[0]} alone (AGENT_ALONE). "
+                (f"Published: the forecast of the agent {alone[0]} alone (AGENT_ALONE). " if second is None else
+                 f"Published: the agent {alone[0]} alone (AGENT_ALONE), two independent runs with their CDFs "
+                 f"combined (AGENT_TWICE). ")
                 + (f"The other members answered and were recorded, not pooled: "
                    f"{'; '.join(f'{n} {_short(p)}' for n, p, _ in benched)}." if benched
                    else "No other member answered.")
             )
             answers = [(alone[0], alone[1], f"{header}\n\n{alone[2]}")]
+            if second is not None:
+                answers.append(second)
         elif spare is not None:
             _record(question, spare[0], "shadow", spare[1])
             if len(answers) < 2:
@@ -1649,8 +1682,15 @@ class ForecasterBot(ForecastBot):
                 f"P{round(p.percentile * 100)} {_fmt_num(p.value)}" for p in dist.declared_percentiles
             )
 
+        # The two runs of the agent alone (AGENT_TWICE): the line saying what
+        # was published leads the comment, as on the one-run path.
+        lead = ""
+        if answers[0][2].startswith("Published:"):
+            lead, _, rest = answers[0][2].partition("\n\n")
+            answers = [(answers[0][0], answers[0][1], rest), *answers[1:]]
+            lead += "\n\n"
         details = "\n\n".join(f"### {m} forecast: {fmt(p)}\n{t}" for m, p, t in answers)
-        summary = f"Ensemble of {len(answers)} models, CDFs combined: " + " | ".join(
+        summary = lead + f"Ensemble of {len(answers)} models, CDFs combined: " + " | ".join(
             f"P{round(q * 100)} {_fmt_num(_quantile(combined, q))}" for q in (0.1, 0.5, 0.9)
         )
         logger.info(f"{question.page_url}: {summary}")
