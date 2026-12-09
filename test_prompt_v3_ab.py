@@ -83,9 +83,9 @@ def test_arms():
 
 BLOCKS = {"binary": ("Deadline check.", "Primary records settle"),
           "numeric": ("Build the number from its parts", "Primary records settle"),
-          "multiple_choice": ("Primary records settle",)}
-ABSENT = {"binary": ("Build the number from its parts",),
-          "numeric": ("Deadline check.",),
+          "multiple_choice": ("If the options are counts or dates", "Primary records settle")}
+ABSENT = {"binary": ("Build the number from its parts", "If the options are counts or dates"),
+          "numeric": ("Deadline check.", "If the options are counts or dates"),
           "multiple_choice": ("Deadline check.", "Build the number from its parts")}
 
 
@@ -112,12 +112,12 @@ def test_old_arm_unchanged():
         v3, plain = prompt_for(kind, 46002), prompt_for(kind, 46002, mode="0")
         inserted = "\n\n" + "\n\n".join(
             {"binary": (bot._V3_DEADLINE, bot._V3_RECORDS), "numeric": (bot._V3_PARTS, bot._V3_RECORDS),
-             "multiple_choice": (bot._V3_RECORDS,)}[kind])
+             "multiple_choice": (bot._V3_COUNTS, bot._V3_RECORDS)}[kind])
         assert v3.replace(inserted, "", 1) == plain, kind
 
 
 def test_no_dashes():
-    for text in (bot._V3_RECORDS, bot._V3_DEADLINE, bot._V3_PARTS):
+    for text in (bot._V3_RECORDS, bot._V3_DEADLINE, bot._V3_PARTS, bot._V3_COUNTS):
         assert chr(0x2013) not in text and chr(0x2014) not in text
 
 

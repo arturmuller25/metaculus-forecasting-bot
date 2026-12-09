@@ -50,6 +50,7 @@ import implied_vol
 import market_query
 import supervisor as supervisor_module
 from calibration import apply_platt
+from series_cards import with_card
 from market_baseline import baseline_for_question as market_baseline_of
 from market_baseline import block_for_question as market_block
 from numeric_cdf import PooledDistribution, SmoothDistribution, is_count_question
@@ -139,6 +140,7 @@ _V3_RECORDS = """Primary records settle questions faster than news. Where the qu
 - US court dockets: https://www.courtlistener.com/api/rest/v4/
 - US Treasury data: https://api.fiscaldata.treasury.gov
 Name the exact series and variant the question resolves on (total or component, seasonally adjusted or not, first release or revised) and the ones it could be confused with. If the source publishes its own forecast or first release, read it.
+A live list (current advisories, open cases, active notices) shows only what is still active: rebuild its history from archived snapshots (https://web.archive.org) or the source's feed before you compute a rate from it.
 For a sports result (a match, fight, race or season outcome), start from the betting market: the odds of two or more bookmakers or an exchange, with the bookmaker margin removed, mapped onto the question's exact options. Move away from them only for a reason the market cannot know yet, and say which."""
 
 _V3_DEADLINE = """Deadline check. Before the final probability, write three short lines:
@@ -148,6 +150,13 @@ _V3_DEADLINE = """Deadline check. Before the final probability, write three shor
 If no step toward Yes is scheduled inside the window and the base rate is low, the probability belongs in single digits, not between 15% and 30%. A number near the middle needs evidence on both sides, not a lack of information. The same holds mirrored when Yes is what happens if nothing changes."""
 
 _V3_PARTS = """Build the number from its parts when it is a sum, difference or ratio (guidance plus the usual beat, months already published plus the months left, a count to date plus the expected additions): give each part its source and its own 10th to 90th percentile range, combine them, and set your range from that combination rather than from a feel for the total. Then name the one or two surprises that would take the outcome beyond your 5th or 95th percentile and the chance you give each, and make your tails carry that chance."""
+
+_V3_COUNTS = """If the options are counts or dates, build the probabilities instead of judging them:
+1. Write what is already fixed: the count so far, or the steps already completed, with source and date.
+2. List the remaining opportunities by name and date (races, sessions, launches, votes, scheduled steps) and how many are left. Include likely ones that are not yet dated, and say how often undated items of this kind happened in past windows.
+3. Give each opportunity its chance of changing the count, taken from how often comparable opportunities did in recent history, written as "N of D". For a date option, use the reported schedule and how often schedules of this kind held; the absence of a step that normally comes just before the date is not by itself evidence of delay.
+4. Combine these into a probability for each option (a short calculation is enough). The option that holds if nothing changes gets at least the chance that none of the remaining opportunities changes the outcome.
+5. A market price is a check, not the answer: note its date and liquidity, and do not carry over a stale or thin quote."""
 
 _FINAL_ANSWER = "\n\nThe last thing you write"
 
@@ -1432,6 +1441,7 @@ class ForecasterBot(ForecastBot):
         arm = binary_base_rate_arm(question.id_of_post)
         prompt = prompt.replace("{base_rate}", BASE_RATE_COUNTED if arm == "counted" else BASE_RATE_OLD, 1)
         prompt = with_v3(prompt, question.id_of_post, _V3_DEADLINE, _V3_RECORDS)
+        prompt = with_card(prompt, question.question_text)
 
         answers = await self._ask_models(question, prompt, self._parse_binary, research)
         if len(answers) == 1:
@@ -1549,7 +1559,8 @@ class ForecasterBot(ForecastBot):
             {option_lines}
             """
         )
-        prompt = with_v3(prompt, question.id_of_post, _V3_RECORDS)
+        prompt = with_v3(prompt, question.id_of_post, _V3_COUNTS, _V3_RECORDS)
+        prompt = with_card(prompt, question.question_text)
 
         parsing_instructions = clean_indents(
             f"""
@@ -1677,6 +1688,7 @@ class ForecasterBot(ForecastBot):
             """
         )
         prompt = with_v3(prompt, question.id_of_post, _V3_PARTS, _V3_RECORDS)
+        prompt = with_card(prompt, question.question_text)
         # 13 percentiles instead of 6 since 2026-10-09: on the MiniBench round 1
         # replay (numeric_rules_replay.py) the pair scored +3.32 per question
         # (90% CI +0.46 to +6.36), expected nearer 0 to 2 after checks for
