@@ -47,7 +47,11 @@ def prompt_for(post_id):
                                resolution_criteria="rc", fine_print="fp", id_of_post=post_id,
                                page_url="https://example.org/q")
     os.environ.pop("BINARY_BASE_RATE_AB", None)
-    asyncio.run(bot.ForecasterBot._run_forecast_on_binary(fake, question, "research"))
+    os.environ["PROMPT_V3_AB"] = "0"  # this A/B alone; the v3 lines have their own test
+    try:
+        asyncio.run(bot.ForecasterBot._run_forecast_on_binary(fake, question, "research"))
+    finally:
+        os.environ.pop("PROMPT_V3_AB", None)
     return captured["prompt"]
 
 

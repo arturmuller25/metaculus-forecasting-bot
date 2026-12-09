@@ -160,6 +160,9 @@ jobs:
           # on numeric and discrete questions and combines the two CDFs.
           AGENT_TWICE: ${{ vars.AGENT_TWICE }}
           BINARY_BASE_RATE_AB: ${{ vars.BINARY_BASE_RATE_AB }}
+          # The v3 prompt lines on posts whose id has its second bit set
+          # (bot.prompt_v3_arm; empty: on, "0": off, "all": every question).
+          PROMPT_V3_AB: ${{ vars.PROMPT_V3_AB }}
           # When the Anthropic API refuses the agent for credit, the agent on
           # Claude Code takes its seat ("0" turns it off; empty spec: the
           # same model and effort as claudecode-agent/; empty limit: 420).

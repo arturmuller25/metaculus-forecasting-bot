@@ -443,14 +443,26 @@ def test_win_share():
     assert sb.win_share([3.0, 1.0, -5.0]) == 0.75
 
 
+def test_loss_share():
+    assert sb.loss_share([-1.0, 0.0]) is None
+    assert sb.loss_share([3.0, 1.0, -2.0, -0.5]) == 0.5
+    assert sb.loss_share([3.0, 1.0]) == 0.0
+
+
 def test_verdict_rule():
     ok = {"n": 25, "days": 4, "p": 0.65, "win_share": 0.2}
     assert sb.verdict(ok, "free") == "promote"
     assert sb.verdict(ok, "paid") == "keep"
     assert sb.verdict({**ok, "p": 0.85}, "paid") == "promote"
-    assert sb.verdict({**ok, "n": 19}, "free") == "too few data"
+    # Since 2026-12-09: 12 questions read a free variant, 20 a paid one.
+    assert sb.verdict({**ok, "n": 12}, "free") == "promote"
+    assert sb.verdict({**ok, "n": 11}, "free") == "too few data"
+    assert sb.verdict({**ok, "p": 0.85, "n": 19}, "paid") == "too few data"
     assert sb.verdict({**ok, "days": 2}, "free") == "too few data"
     assert sb.verdict({**ok, "win_share": 0.6}, "free") == "keep (largest win above half the gain)"
+    # And the worst case: one loss above half the summed gains holds it back.
+    assert sb.verdict({**ok, "loss_share": 0.6}, "free") == "keep (largest loss above half the gain)"
+    assert sb.verdict({**ok, "loss_share": 0.5}, "free") == "promote"
     assert sb.verdict({**ok, "p": 0.3}, "free") == "demote"
     assert sb.verdict({**ok, "p": 0.45}, "free") == "keep"
 
@@ -539,11 +551,13 @@ def test_verdict_per_question_group():
     assert rows[("agent_weight_2", "multiple_choice")]["verdict"] == "demote"
     assert rows[("agent_weight_2", NUM)]["verdict"] == "too few data"
     # The reviewed case, +3 on 24 binary questions and -2 on 16 of multiple choice: pooled, about +1
-    # per question, which promoted it everywhere. By group, 16 are too few for a verdict there, and
-    # still no promotion.
+    # per question, which promoted it everywhere. By group, 16 free questions (MIN_N_FREE is 12) now
+    # carry a demote there; at 11 they are too few for a verdict, and still no promotion.
     assert np.mean([i["scores"]["agent_weight_2"] - i["scores"]["today"] for i in binary + mc[:16]]) > 0.8
     rows = by_key(sb.board(binary + mc[:16], chosen, {}, OK))
     assert rows[("agent_weight_2", "binary")]["verdict"] == "promote"
+    assert rows[("agent_weight_2", "multiple_choice")]["verdict"] == "demote"
+    rows = by_key(sb.board(binary + mc[:11], chosen, {}, OK))
     assert rows[("agent_weight_2", "multiple_choice")]["verdict"] == "too few data"
     # Promoted on binaries only, production publishes it there and today's pool elsewhere.
     titular = sb.parse_titular("agent_weight_2:binary@2026-11-22")
@@ -570,12 +584,16 @@ def test_parse_titular():
             pass
 
 
-def test_challengers_read_from_the_titular_promotion():
+def test_challengers_read_from_the_later_clean_since():
+    # Since 2026-12-09: a promotion does not reset the challengers. A
+    # challenger reads from its clean_since or the titular's, whichever is
+    # later; the titular's own row still reads from its promotion.
     items = []
     for k in range(40):
         day = f"2026-11-{16 + k % 10}"
         items.append({"group": NUM, "published_at": sb.start_of(day) + 3600, "open_day": day, "proof": {"match": True},
-                      "scores": {"today": -50.0, "one_pass": -49.0 - 0.01 * k, "widen_1.05": -49.5 + 0.01 * k}})
+                      "scores": {"today": -50.0, "one_pass": -49.0 - 0.01 * k, "widen_1.05": -49.5 + 0.01 * k,
+                                 "core_0.9_w0.5": -49.0}})
     chosen = (vs.TODAY, vs.BY_NAME["one_pass"], vs.BY_NAME["widen_1.05"])
     since = sum(i["published_at"] >= sb.start_of("2026-11-24") for i in items)
     titular = sb.parse_titular("one_pass@2026-11-24")
@@ -583,8 +601,13 @@ def test_challengers_read_from_the_titular_promotion():
     assert 0 < since < 40
     assert rows[("one_pass", NUM)]["against"] == "today" and rows[("one_pass", NUM)]["n"] == since
     challenger = rows[("widen_1.05", NUM)]
-    assert challenger["against"] == "one_pass" and challenger["n"] == since and challenger["from"] == "2026-11-24"
-    assert sb.window_start(chosen, titular) == sb.start_of("2026-11-24")
+    # one_pass and widen_1.05 are both clean since SELECTION_END: every question.
+    assert challenger["against"] == "one_pass" and challenger["n"] == 40 and challenger["from"] == vs.SELECTION_END
+    assert sb.window_start(chosen, titular) == sb.start_of(vs.SELECTION_END)
+    # A titular clean only from a later day holds its challengers to that day.
+    late = sb.parse_titular("core_0.9_w0.5@2026-11-30")
+    rows = by_key(sb.board(items, (vs.TODAY, vs.BY_NAME["core_0.9_w0.5"], vs.BY_NAME["widen_1.05"]), late, OK))
+    assert rows[("widen_1.05", NUM)]["from"] == vs.BY_NAME["core_0.9_w0.5"].clean_since
     # Without a promotion the challenger reads from its clean_since.
     rows = by_key(sb.board(items, chosen, {}, OK))
     assert rows[("widen_1.05", NUM)]["n"] == 40 and rows[("widen_1.05", NUM)]["from"] == vs.SELECTION_END
@@ -784,9 +807,13 @@ def test_promoted_titular_keep_and_demote():
                 assert first["p"] >= sb.PROMOTE["free"]  # a titular past the bar is kept, not promoted again
             else:
                 assert first["p"] <= sb.DEMOTE
-            # The challengers of its group read from the promotion on, against it.
+            # The challengers of its group read against it from the later clean_since
+            # (since 2026-12-09), not from the promotion: every matched numeric question here.
             widen = by_key(result["rows"])[("widen_1.05", NUM)]
-            assert widen["against"] == "one_pass" and widen["n"] == 24 and widen["from"] == "2026-11-20"
+            numeric = sum(1 for i in result["items"] if i["group"] == NUM and i["proof"]["match"]
+                          and i["published_at"] >= sb.start_of(vs.SELECTION_END))
+            assert numeric > 24
+            assert widen["against"] == "one_pass" and widen["n"] == numeric and widen["from"] == vs.SELECTION_END
             assert "one_pass (titular, against today)" in result["markdown"]
             assert "one_pass on numeric+discrete since 2026-11-20; today elsewhere" in result["markdown"]
 

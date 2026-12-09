@@ -110,6 +110,52 @@ def binary_base_rate_arm(post_id: int | None) -> str:
     return "counted" if post_id % 2 else "old"
 
 
+def prompt_v3_arm(post_id: int | None) -> str:
+    """
+    "v3" or "old": whether a question's prompt carries the v3 lines (2026-12-09,
+    resultados_2026-12-09/PLANO.md item 4): the map of primary-record APIs and
+    the exact series on every type, the deadline check on binaries (+0.83
+    [-0.00; +1.65] on 67 binaries with Sonnet, resultados_2026-11-24/binarias),
+    and building a numeric outcome from its parts with explicit tails (the
+    leaders' pattern, resultados_2026-12-09/lideres). PROMPT_V3_AB=1 (the
+    default) gives it to posts whose id has its second bit set, (id // 2) % 2,
+    independent of the parity the other two A/Bs use, so each of their arms
+    holds both v3 arms; "all" gives every question the lines, 0 none.
+    """
+    mode = (os.getenv("PROMPT_V3_AB") or "1").strip().lower()
+    if mode == "all":
+        return "v3"
+    if mode == "0" or post_id is None:
+        return "old"
+    return "v3" if (post_id // 2) % 2 else "old"
+
+
+_V3_RECORDS = """Primary records settle questions faster than news. Where the question resolves on one, query it directly:
+- SEC filings: https://data.sec.gov/submissions/CIK##########.json (the 10-digit CIK) and https://data.sec.gov/api/xbrl/companyfacts/CIK##########.json; full-text search at https://efts.sec.gov/LATEST/search-index?q=... with both startdt and enddt (one date alone is ignored). The SEC refuses requests without a descriptive User-Agent.
+- Economic series: https://fred.stlouisfed.org/graph/fredgraph.csv?id=SERIES, and the first release on ALFRED (https://alfred.stlouisfed.org) when the series is revised.
+- US federal rules and notices: https://www.federalregister.gov/api/v1/documents.json
+- US court dockets: https://www.courtlistener.com/api/rest/v4/
+- US Treasury data: https://api.fiscaldata.treasury.gov
+Name the exact series and variant the question resolves on (total or component, seasonally adjusted or not, first release or revised) and the ones it could be confused with. If the source publishes its own forecast or first release, read it."""
+
+_V3_DEADLINE = """Deadline check. Before the final probability, write three short lines:
+1. Path to Yes: the concrete steps that still have to happen inside the window, who must take them, and whether any of them is already scheduled.
+2. Time: count the calendar days and the working days left for those steps and say how long steps of this kind usually take. Announced dates of this kind often slip.
+3. Base rate: how often events like this one happened in comparable windows.
+If no step toward Yes is scheduled inside the window and the base rate is low, the probability belongs in single digits, not between 15% and 30%. A number near the middle needs evidence on both sides, not a lack of information. The same holds mirrored when Yes is what happens if nothing changes."""
+
+_V3_PARTS = """Build the number from its parts when it is a sum, difference or ratio (guidance plus the usual beat, months already published plus the months left, a count to date plus the expected additions): give each part its source and its own 10th to 90th percentile range, combine them, and set your range from that combination rather than from a feel for the total. Then name the one or two surprises that would take the outcome beyond your 5th or 95th percentile and the chance you give each, and make your tails carry that chance."""
+
+_FINAL_ANSWER = "\n\nThe last thing you write"
+
+
+def with_v3(prompt: str, post_id: int | None, *blocks: str) -> str:
+    """The prompt with the v3 blocks put just before its final-answer line, on the v3 arm; unchanged on the old one."""
+    if prompt_v3_arm(post_id) != "v3" or _FINAL_ANSWER not in prompt:
+        return prompt
+    return prompt.replace(_FINAL_ANSWER, "\n\n" + "\n\n".join(blocks) + _FINAL_ANSWER, 1)
+
+
 def numeric_band_arm(post_id: int | None) -> str:
     """
     "band" or "old": whether a numeric question's prompt asks for the spread
@@ -1377,6 +1423,7 @@ class ForecasterBot(ForecastBot):
         # Put in after clean_indents, so the lines keep the prompt's margin.
         arm = binary_base_rate_arm(question.id_of_post)
         prompt = prompt.replace("{base_rate}", BASE_RATE_COUNTED if arm == "counted" else BASE_RATE_OLD, 1)
+        prompt = with_v3(prompt, question.id_of_post, _V3_DEADLINE, _V3_RECORDS)
 
         answers = await self._ask_models(question, prompt, self._parse_binary, research)
         if len(answers) == 1:
@@ -1494,6 +1541,7 @@ class ForecasterBot(ForecastBot):
             {option_lines}
             """
         )
+        prompt = with_v3(prompt, question.id_of_post, _V3_RECORDS)
 
         parsing_instructions = clean_indents(
             f"""
@@ -1620,6 +1668,7 @@ class ForecasterBot(ForecastBot):
             "
             """
         )
+        prompt = with_v3(prompt, question.id_of_post, _V3_PARTS, _V3_RECORDS)
         # 13 percentiles instead of 6 since 2026-10-09: on the MiniBench round 1
         # replay (numeric_rules_replay.py) the pair scored +3.32 per question
         # (90% CI +0.46 to +6.36), expected nearer 0 to 2 after checks for

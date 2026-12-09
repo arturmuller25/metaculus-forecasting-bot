@@ -44,12 +44,17 @@ The rule (livro_caixa.md, 5.5, data/resultados_2026-11-29; fixed on
   For each challenger C against the titular T, by question type (one
   verdict for each group C changes), only on questions published from C's
   clean_since on (the ones before chose C or were read with it,
-  variants.SELECTION_END), or from T's promotion if that is later (before
-  it production did not publish T, and the luck that promoted T would count
-  against C):
-  - too few data: fewer than MIN_N questions or fewer than MIN_DAYS opening days.
-  - promote: P(gain > 0) at least PROMOTE[cost] (0.6 free, 0.8 paid), and the
-    largest single win at most MAX_WIN_SHARE of the summed positive gains;
+  variants.SELECTION_END), or from T's clean_since if that is later (the
+  luck that chose T would count against C). Changed on 2026-12-09: the
+  start was T's promotion day, which reset every challenger at each
+  promotion; both are rebuilt from the same records on every question, so
+  the questions before the promotion compare them too.
+  - too few data: fewer than MIN_N questions (MIN_N_FREE for a free variant,
+    since 2026-12-09) or fewer than MIN_DAYS opening days.
+  - promote: P(gain > 0) at least PROMOTE[cost] (0.6 free, 0.8 paid), the
+    largest single win at most MAX_WIN_SHARE of the summed positive gains,
+    and (since 2026-12-09) the largest single loss at most MAX_LOSS_SHARE of
+    them;
     of several in one mechanism of one group, only the one with the largest
     posterior mean gain (livro_caixa.md, 4.4: levers of one mechanism do not
     add up). A group publishes one variant, so of promotions of different
@@ -89,9 +94,19 @@ import live_score as ls  # noqa: E402
 import variants as vs  # noqa: E402
 
 MIN_N, MIN_DAYS = 20, 3
+# Free variants re-pool the same recorded answers, so their difference with
+# the titular carries no draw noise, and the skeptical prior already shrinks a
+# small sample hard: 12 questions on 3 opening days are enough to read them
+# (2026-12-09: at 20, with numeric questions resolving weeks after they open,
+# no free numeric variant could be read before January).
+MIN_N_FREE = 12
 PROMOTE = {"free": 0.6, "paid": 0.8}
 DEMOTE = 0.3
 MAX_WIN_SHARE = 0.5
+# The worst case: a promotion also needs the largest single loss to be at
+# most this share of the summed gains, so one bad question cannot erase the
+# gain (2026-12-09).
+MAX_LOSS_SHARE = 0.5
 MIN_BLOCKS, FEW_BLOCKS_FACTOR = 5, 1.5
 PROOF_SHARE = 0.95
 ZERO_POINTS = 0.01  # a score difference this small is rounding in the published values
@@ -165,13 +180,24 @@ def win_share(d: list[float]) -> float | None:
     return max(wins) / sum(wins) if wins else None
 
 
+def loss_share(d: list[float]) -> float | None:
+    """The largest single loss as a share of the summed positive gains; None without a gain."""
+    wins = sum(v for v in d if v > 1e-9)
+    losses = [-v for v in d if v < -1e-9]
+    if not wins:
+        return None
+    return max(losses) / wins if losses else 0.0
+
+
 def verdict(row: dict, cost: str) -> str:
-    if row["n"] < MIN_N or row["days"] < MIN_DAYS:
+    if row["n"] < (MIN_N_FREE if cost == "free" else MIN_N) or row["days"] < MIN_DAYS:
         return "too few data"
     if row["p"] >= PROMOTE[cost]:
-        if row["win_share"] is not None and row["win_share"] <= MAX_WIN_SHARE:
-            return "promote"
-        return "keep (largest win above half the gain)"
+        if row["win_share"] is None or row["win_share"] > MAX_WIN_SHARE:
+            return "keep (largest win above half the gain)"
+        if row.get("loss_share") is not None and row["loss_share"] > MAX_LOSS_SHARE:
+            return "keep (largest loss above half the gain)"
+        return "promote"
     if row["p"] <= DEMOTE:
         return "demote"
     return "keep"
@@ -347,9 +373,13 @@ def challenges(chosen: tuple[vs.Variant, ...], titular: Titular) -> list[tuple[v
     """
     (challenger, group, the titular there, first publication day read) for
     every group each variant changes, its own titular group aside. A
-    challenger reads from its clean_since on, or from the titular's
-    promotion when that is later: the questions before it were published by
-    another variant, and the ones that promoted the titular carry its luck.
+    challenger reads from its own clean_since or the titular's, whichever is
+    later: only the questions that chose the titular carry its luck, and
+    those end at its clean_since. Both forecasts are rebuilt from the same
+    member records on every question, so the ones published before the
+    promotion compare them as well. Until 2026-12-09 the start was the
+    promotion day itself, which put every challenger's clock back to zero at
+    each promotion (no numeric challenger had a resolved question to read).
     """
     out = []
     for v in chosen:
@@ -360,7 +390,9 @@ def challenges(chosen: tuple[vs.Variant, ...], titular: Titular) -> list[tuple[v
             if v.name == base:
                 continue
             start = start_of(v.clean_since)
-            out.append((v, g, base, start if since is None else max(start, since)))
+            if since is not None:
+                start = max(start, start_of(vs.BY_NAME[base].clean_since))
+            out.append((v, g, base, start))
     return out
 
 
@@ -370,7 +402,8 @@ def stats_row(v: vs.Variant, group: str, base: str, start: float, d: list[float]
     return {"variant": v.name, "group": group, "against": base, "mechanism": v.mechanism_in(group), "cost": v.cost,
             "tau": v.tau, "clean_since": v.clean_since, "from": day_of(start), "n": len(d), "days": len(set(days)),
             "mean": mean, "lo": lo, "hi": hi, "p": p, "posterior_mean": post, "s": s,
-            "win_share": win_share(d), "better": sum(x > 1e-9 for x in d), "worse": sum(x < -1e-9 for x in d)}
+            "win_share": win_share(d), "loss_share": loss_share(d),
+            "better": sum(x > 1e-9 for x in d), "worse": sum(x < -1e-9 for x in d)}
 
 
 def contest(rows: list[dict], key, why) -> None:
@@ -525,9 +558,10 @@ def render(notes: list[str], skipped: list[dict], proof: dict, rows: list[dict],
         lines.append(f"| {name} | {r['group']} | {r['mechanism']} | {r['cost']} | {r['from']} | {r['n']} | {r['days']} | "
                      f"{fmt_mean(r)} | {fmt_p(r)} | {fmt_share(r)} | {r['verdict']} |")
     lines += ["", "Each row reads the questions of its group published from its From day on: the variant's clean_since, "
-              "or the titular's promotion when later. Rule: at least "
-              f"{MIN_N} questions on {MIN_DAYS} opening days; promote at P of {PROMOTE['free']} (free) or "
-              f"{PROMOTE['paid']} (paid) with the largest win at most {MAX_WIN_SHARE:.0%} of the gain, one per mechanism "
+              "or the titular's when later. Rule: at least "
+              f"{MIN_N_FREE} (free) or {MIN_N} (paid) questions on {MIN_DAYS} opening days; promote at P of "
+              f"{PROMOTE['free']} (free) or {PROMOTE['paid']} (paid) with the largest win and the largest loss each at "
+              f"most {MAX_WIN_SHARE:.0%} of the summed gains, one per mechanism "
               "of a group and one per group (the largest posterior mean); "
               f"demote at P of {DEMOTE} or less. CI: paired bootstrap by question, seed 0.", ""]
     lines += ["## Every matched question, the ones that chose the variants included (context only, no verdict)", "",
