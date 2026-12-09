@@ -99,7 +99,8 @@ def test_blocks_by_type():
             assert text not in v3, (kind, text)
         # The blocks sit just before the final-answer line, which stays last.
         tail = v3.split("The last thing you write")[0].rstrip()
-        assert tail.endswith("read it."), kind
+        assert tail.endswith("and say which."), kind
+        assert "start from the betting market" in v3 and "betting market" not in old, kind
 
 
 def test_old_arm_unchanged():

@@ -114,7 +114,9 @@ def prompt_v3_arm(post_id: int | None) -> str:
     """
     "v3" or "old": whether a question's prompt carries the v3 lines (2026-12-09,
     resultados_2026-12-09/PLANO.md item 4): the map of primary-record APIs and
-    the exact series on every type, the deadline check on binaries (+0.83
+    the exact series on every type, the betting market as the start on sports
+    results (item 14: our Fall sports questions lost 6.5 per question to the
+    median bot), the deadline check on binaries (+0.83
     [-0.00; +1.65] on 67 binaries with Sonnet, resultados_2026-11-24/binarias),
     and building a numeric outcome from its parts with explicit tails (the
     leaders' pattern, resultados_2026-12-09/lideres). PROMPT_V3_AB=1 (the
@@ -136,7 +138,8 @@ _V3_RECORDS = """Primary records settle questions faster than news. Where the qu
 - US federal rules and notices: https://www.federalregister.gov/api/v1/documents.json
 - US court dockets: https://www.courtlistener.com/api/rest/v4/
 - US Treasury data: https://api.fiscaldata.treasury.gov
-Name the exact series and variant the question resolves on (total or component, seasonally adjusted or not, first release or revised) and the ones it could be confused with. If the source publishes its own forecast or first release, read it."""
+Name the exact series and variant the question resolves on (total or component, seasonally adjusted or not, first release or revised) and the ones it could be confused with. If the source publishes its own forecast or first release, read it.
+For a sports result (a match, fight, race or season outcome), start from the betting market: the odds of two or more bookmakers or an exchange, with the bookmaker margin removed, mapped onto the question's exact options. Move away from them only for a reason the market cannot know yet, and say which."""
 
 _V3_DEADLINE = """Deadline check. Before the final probability, write three short lines:
 1. Path to Yes: the concrete steps that still have to happen inside the window, who must take them, and whether any of them is already scheduled.
