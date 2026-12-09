@@ -459,6 +459,9 @@ def part_1() -> None:
         tar.extractall(old_dir, filter="data")
     env = {k: v for k, v in os.environ.items() if k not in SECRET_NAMES}
     env["PYTHONIOENCODING"] = "utf-8"
+    # The width's default moved from 1.15 to 1.05 on 2026-12-09 (a shadow-board
+    # promotion); this part compares the chain's wiring, so both sides build at 1.15.
+    env["NUMERIC_WIDEN"] = "1.15"
     described = {}
     for label, folder in (("before", old_dir), ("now", HERE)):
         run = subprocess.run([sys.executable, os.path.abspath(__file__), "--scenario", folder],
