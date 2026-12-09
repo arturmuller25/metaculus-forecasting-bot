@@ -406,7 +406,7 @@ These spend API credits and publish nothing.
 | `numeric_cdf.py` | alternative ways to build a numeric CDF from percentiles |
 | `resolution_fetch.py` | downloads the pages and data files named in the resolution criteria |
 | `rendered_fetch.py` | reads a page through the r.jina.ai reader when the direct download is blocked or almost empty; only the page URL is sent |
-| `market_baseline.py` | statistical baselines for market-series questions (filtered historical simulation on Yahoo Finance and FRED data) |
+| `market_baseline.py` | statistical baselines for market-series questions (filtered historical simulation on Yahoo Finance and FRED data); the 10-year yield's level 10% narrower, and a two-stock window holding a results release of Nvidia, Apple or Microsoft 1.25 times wider (known reaction days in `EARNINGS_DAYS` or the `MARKET_EARNINGS_DAYS` variable, else last year's day 52 weeks on; `test_market_earnings_width.py`) |
 | `market_query.py` | the same for single-series questions (a value on a date, a threshold on a date or in a window) |
 | `evidence_packet.py` | optional step that turns the research into a dated evidence packet |
 | `claude_search.py` | Claude's web research through the Anthropic API, with the sources it found; the OpenRouter route is the fallback |

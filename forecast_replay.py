@@ -64,7 +64,7 @@ from forecasting_tools import (
     PredictedOptionList,
 )
 from forecasting_tools.ai_models import general_llm
-from numeric_cdf import SmoothDistribution, floor_of
+from numeric_cdf import Method, SmoothDistribution, floor_of
 from numeric_replay import bucket_of, members_from_comment as numeric_members_from_comment, pmf_at
 
 logger = logging.getLogger("forecast_replay")
@@ -970,6 +970,7 @@ async def published_cdf(
     widen: float = 1.15,
     one_pass: bool = False,
     weights: list[float] | None = None,
+    method: Method = "pchip",
 ) -> np.ndarray:
     """
     The CDF the bot publishes from these members' percentiles: PCHIP, widened
@@ -986,10 +987,11 @@ async def published_cdf(
     `weights` pools by the weighted pointwise mean of the members' CDFs in
     place of the library's pointwise median (with two members and equal
     weights both are the plain mean, and then the library's own rule runs).
+    `method` is SmoothDistribution's interpolation (bot.py's NUMERIC_CDF).
     """
     dists = [
         SmoothDistribution.build(
-            [Percentile(percentile=p, value=v) for p, v in pts], question, method="pchip", widen=widen, integer=integer,
+            [Percentile(percentile=p, value=v) for p, v in pts], question, method=method, widen=widen, integer=integer,
             floor=floor_of(pts),
         )
         for pts in members

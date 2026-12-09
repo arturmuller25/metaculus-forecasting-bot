@@ -58,6 +58,61 @@ DEMEAN = os.getenv("MARKET_DEMEAN", "0").strip() == "1"
 # (+0.2, CI across zero), so it stays at 1.0
 # (resultados_2026-12-03/comentarios_lideres/ANALISE_MARKET_PULSE.md, 6, item 4).
 LEVEL_WIDTH = {"^TNX": 0.9}
+
+# A relative-return window holding a quarterly results release of either
+# stock is widened around its median. On the real release dates (SEC 8-K
+# with Item 2.02, 135 releases since 2016), the 10th to 90th percentile range
+# held 68% of such windows against 83% of the others for Nvidia minus Apple
+# and Nvidia minus Microsoft; 1.25, chosen on 2020-2023, scored +3.95 per
+# window with a release on 2024-2026 [90% CI -0.87; +8.77], n=48, positive
+# on all 10 shifts of the window grid; the VIX high did not gain from it
+# (resultados_2026-12-09/mp/RELATORIO.md, test A).
+EARNINGS_WIDTH = 1.25
+# Reaction day of each release (the next session: all three report after the
+# close). Days still to come are added by hand or through
+# MARKET_EARNINGS_DAYS="NVDA:2027-02-25,AAPL:2027-01-29"; a quarter with no
+# known day falls back to the same day 52 weeks after last year's release
+# (+0.6 to +1.1 per window in the replay, against +3.95 with the real day).
+EARNINGS_DAYS: dict[str, tuple[date, ...]] = {
+    "NVDA": (date(2025, 2, 27), date(2025, 5, 29), date(2025, 8, 28), date(2025, 11, 20),
+             date(2026, 2, 26), date(2026, 5, 21), date(2026, 8, 27), date(2026, 11, 18)),
+    "AAPL": (date(2025, 1, 31), date(2025, 5, 2), date(2025, 8, 1), date(2025, 10, 31),
+             date(2026, 1, 30), date(2026, 5, 1), date(2026, 7, 31), date(2026, 11, 3)),
+    "MSFT": (date(2025, 1, 30), date(2025, 5, 1), date(2025, 7, 31), date(2025, 10, 30),
+             date(2026, 1, 29), date(2026, 4, 30), date(2026, 7, 30), date(2026, 10, 29)),
+}
+
+
+def earnings_days(symbol: str) -> tuple[date, ...]:
+    """Known reaction days of a stock's results, with those given in MARKET_EARNINGS_DAYS."""
+    days = set(EARNINGS_DAYS.get(symbol, ()))
+    for item in (os.getenv("MARKET_EARNINGS_DAYS") or "").split(","):
+        name, _, day = item.strip().partition(":")
+        if name.strip().upper() == symbol and day.strip():
+            try:
+                days.add(date.fromisoformat(day.strip()))
+            except ValueError:
+                pass
+    return tuple(sorted(days))
+
+
+def earnings_in_window(symbol: str, start: date, end: date) -> date | None:
+    """
+    The reaction day of a results release of `symbol` inside [start, end]:
+    a known one, or, when no known day falls within 45 days of the window,
+    last year's day 52 weeks on (the estimate).
+    """
+    known = earnings_days(symbol)
+    for d in known:
+        if start <= d <= end:
+            return d
+    if any(start - timedelta(days=45) <= d <= end + timedelta(days=45) for d in known):
+        return None  # this quarter's day is known and falls outside the window
+    for d in known:
+        guess = d + timedelta(weeks=52)
+        if start <= guess <= end:
+            return guess
+    return None
 # Yahoo answers 429 to a full browser string from a script and accepts this
 # short one (checked 2026-10-12).
 _UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Accept": "*/*"}
@@ -448,6 +503,12 @@ def compute(spec: Spec, as_of: date) -> Baseline | None:
         samples = 100 * z * vol[-1] * math.sqrt(window)
         cur = {spec.names[0]: float(pa[-1]), spec.names[1]: float(pb[-1])}
         note = _vol_note(vol[-1], vol[60:], "log", "") + " Volatility of the daily return difference."
+        releases = [(name, d) for name, d in ((n, earnings_in_window(s, spec.start, spec.end)) for s, n in ((ya, spec.names[0]), (yb, spec.names[1]))) if d]
+        if releases:
+            median = float(np.median(samples))
+            samples = median + EARNINGS_WIDTH * (samples - median)
+            said = ", ".join(f"{name} on {d.isoformat()}" for name, d in releases)
+            note += f" Widened {EARNINGS_WIDTH}x: results release inside the window ({said})."
         gap = _trading_days(common[-1], spec.start - timedelta(days=1))
         return Baseline(spec, common[-1], cur, _quantiles(samples), window, gap, len(z), note, "percentage points")
 
