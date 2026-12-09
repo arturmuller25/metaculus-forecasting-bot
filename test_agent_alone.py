@@ -596,5 +596,89 @@ board = asyncio.run(sb.run([f"test:{folder3}"], WORK3, ["today"]))
 check("3j. shadow_board: assembly proof passes with two runs",
       (board["proof"]["all"]["questions"], board["proof"]["all"]["passed"]), (3, 3))
 
+# ----------------------------------------------------------------------------
+# 4. The floor of a cumulative count ("Floor: XX" before the percentiles)
+# ----------------------------------------------------------------------------
+print("\n4. Floor")
+check("4a. read: plain, commas, bold, last line wins, none",
+      [bot_module._read_floor(t) for t in ("x\nFloor: 1,234\n", "**Floor:** 56", "Floor: 3\nFloor: 4.5", "no floor")],
+      [1234.0, 56.0, 4.5, None])
+pts = [numeric_cdf.Percentile(percentile=0.01, value=6.0), numeric_cdf.Percentile(percentile=0.99, value=20.0)]
+check("4b. usable: at or below the lowest percentile, else none",
+      [bot_module._usable_floor(f, pts) for f in (5.0, 6.0, 7.0, None)], [5.0, 6.0, None, None])
+
+WORK4 = os.path.join(WORK, "floor")
+bot_module.FORECAST_LOG = LOG = os.path.join(WORK4, "run1", "forecasts.jsonl")
+fresh({**ALONE, "AGENT_TWICE": "1"})
+b = main.build_bot(False, 1)
+published4: dict[int, list[float]] = {}
+cuts: dict[int, int] = {}
+for post in (46563, COUNT_POST):
+    q = fr.question_object(rows[post])
+    integer = post == COUNT_POST
+    lowest = q.lower_bound + 0.05 * (q.upper_bound - q.lower_bound)  # block()'s Percentile 1
+    floor_line = f"Floor: {lowest:.6g}\n"
+    AGENT_QUEUE[:] = ["facts\n" + floor_line + block(q, 0.0), "facts\n" + floor_line + block(q, 0.0)]
+    TEXTS["sonnet"] = TEXTS["sol"] = "analysis\n" + block(q, 0.2)
+    capture.rows.clear()
+    pred = asyncio.run(b._run_forecast_on_numeric(q, "research"))
+    floored = [p.percentile for p in pred.prediction_value.get_cdf()]
+    plain = [p.percentile for p in cdf_of("facts\n" + block(q, 0.0), q, integer).get_cdf()]
+    size = len(floored)
+    cut = cuts[post] = int((float(f"{lowest:.6g}") - q.lower_bound) / (q.upper_bound - q.lower_bound) * (size - 1)) - 1
+    check(f"4c. {post}: less mass below the floor than without it", floored[cut] < plain[cut], True)
+    check(f"4c. {post}: only the library's minimum left below it", floored[cut] < 0.01 + 0.0001 * size, True)
+    check(f"4c. {post}: the floor logged", bool(capture.has("floor ")), True)
+    check(f"4d. {post}: every agent record carries the floor",
+          sorted((r["model"], r.get("floor")) for r in records(post) if r["role"] == "member"),
+          sorted((m, float(f"{lowest:.6g}")) for m in (OPUS_AGENT, TWICE_NAME)))
+    top = asyncio.run(NumericReport.aggregate_predictions([pred.prediction_value], q))
+    published4[post] = [p.percentile for p in top.get_cdf()]
+# A floor above the answer's own lowest percentile is not applied.
+q = fr.question_object(rows[46563])
+too_high = q.lower_bound + 0.3 * (q.upper_bound - q.lower_bound)
+AGENT_QUEUE[:] = [f"facts\nFloor: {too_high:.6g}\n" + block(q, 0.0), "error"]
+qq = fr.question_object(dict(rows[46563], post_id=46998))
+qq.id_of_post = 46998
+pred = asyncio.run(b._run_forecast_on_numeric(qq, "research"))
+check("4e. floor above the lowest percentile: ignored",
+      ([r.get("floor") for r in records(46998) if r["role"] == "member"],
+       max(abs(a - c.percentile) for a, c in zip([p.percentile for p in pred.prediction_value.get_cdf()],
+                                                  cdf_of("facts\n" + block(q, 0.0), q, False).get_cdf())) < 1e-12),
+      ([None], True))
+
+# live_score and the shadow board rebuild the floored forecast.
+by_post = ls.load_records(WORK4)
+check("4f. load_records wraps every floored record",
+      sorted({type(r["forecast"]).__name__ for p in published4 for r in by_post[p]["run1"] if r.get("floor") is not None}),
+      ["Floored"])
+folder4 = os.path.join(WORK4, "round")
+os.makedirs(os.path.join(folder4, "cache"), exist_ok=True)
+for post in published4:
+    with open(os.path.join(ROUND, "cache", f"post_{post}.json"), encoding="utf-8") as fh:
+        post_json = json.load(fh)
+    stamp = max(r["t"] for r in by_post[post]["run1"] if r["role"] == "member")
+    post_json["question"]["my_forecasts"] = {"latest": {"start_time": stamp + 30, "forecast_values": published4[post]}}
+    with open(os.path.join(folder4, "cache", f"post_{post}.json"), "w", encoding="utf-8") as fh:
+        json.dump(post_json, fh)
+    row = dict(rows[post])
+    qp = fr.question_object(row)
+    row.update({"published_at": stamp + 30, "published": published4[post]})
+    members, shadows, run = ls.pick_records(by_post[post], row["published_at"])
+    benched = ls.pick_benched(by_post[post], run, row["published_at"])
+    case = vs.Case(project="test", row=row, question=qp, integer=ls.counts_in_steps(row["type"], qp),
+                   members={m: r["forecast"] for m, r in members.items()},
+                   shadows={m: r["forecast"] for m, r in shadows.items()},
+                   benched={m: r["forecast"] for m, r in benched.items()})
+    today = asyncio.run(vs.today(case))
+    check(f"4f. {post}: today rebuilds the floored forecast",
+          max(abs(a - c) for a, c in zip(today, published4[post])) <= 0.011, True)
+    one_pass = asyncio.run(vs.one_pass(case))
+    check(f"4f. {post}: a variant keeps the floor too (one_pass below the cut)", one_pass[cuts[post]] < 0.01 + 0.0001 * size,
+          True)
+board = asyncio.run(sb.run([f"test:{folder4}"], WORK4, ["today"]))
+check("4g. shadow_board: assembly proof passes with floors",
+      (board["proof"]["all"]["questions"], board["proof"]["all"]["passed"]), (2, 2))
+
 print(f"\n{'All checks passed' if not failures else f'{failures} checks FAILED'}")
 sys.exit(1 if failures else 0)

@@ -167,6 +167,8 @@ def group_of(kind: str) -> str:
 
 def load_records(root: str = os.path.join("logs", "artifacts")) -> dict[int, dict[str, list[dict]]]:
     """post -> run folder -> records, production runs only (`root` holds one folder per run, as fetch_artifacts writes it)."""
+    from numeric_cdf import Floored
+
     by_post: dict[int, dict[str, list[dict]]] = {}
     for path in glob.glob(os.path.join(root, "**", "forecasts.jsonl"), recursive=True):
         run = os.path.relpath(path, root).split(os.sep)[0]
@@ -177,6 +179,8 @@ def load_records(root: str = os.path.join("logs", "artifacts")) -> dict[int, dic
                 except json.JSONDecodeError:
                     continue
                 row["t"] = datetime.fromisoformat(row["time"]).timestamp()
+                if row.get("floor") is not None and isinstance(row.get("forecast"), list):
+                    row["forecast"] = Floored(row["forecast"], row["floor"])
                 by_post.setdefault(row.get("post_id"), {}).setdefault(run, []).append(row)
     return by_post
 
@@ -273,7 +277,11 @@ async def pooled_values(forecasts: list, row: dict, question, integer: bool) -> 
         aligned = [fr.clamp_options(f, options) for f in forecasts]
         mean = fr.clamp_options({o: sum(a[o] for a in aligned) / len(aligned) for o in options}, options)
         return [mean[o] for o in options]
-    cdf = await fr.published_cdf([[tuple(p) for p in f] for f in forecasts], question, integer=integer)
+    from numeric_cdf import Floored, floor_of
+
+    # A member's floor (numeric_cdf.Floored, from its record) travels with its points.
+    points = [Floored([tuple(p) for p in f], floor_of(f)) for f in forecasts]
+    cdf = await fr.published_cdf(points, question, integer=integer)
     return [float(x) for x in cdf]
 
 

@@ -64,7 +64,7 @@ from forecasting_tools import (
     PredictedOptionList,
 )
 from forecasting_tools.ai_models import general_llm
-from numeric_cdf import SmoothDistribution
+from numeric_cdf import SmoothDistribution, floor_of
 from numeric_replay import bucket_of, members_from_comment as numeric_members_from_comment, pmf_at
 
 logger = logging.getLogger("forecast_replay")
@@ -989,7 +989,8 @@ async def published_cdf(
     """
     dists = [
         SmoothDistribution.build(
-            [Percentile(percentile=p, value=v) for p, v in pts], question, method="pchip", widen=widen, integer=integer
+            [Percentile(percentile=p, value=v) for p, v in pts], question, method="pchip", widen=widen, integer=integer,
+            floor=floor_of(pts),
         )
         for pts in members
     ]

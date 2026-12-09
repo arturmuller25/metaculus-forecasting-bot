@@ -217,6 +217,10 @@ def _record(question: MetaculusQuestion, model: str, role: str, prediction: Any,
         "role": role,
         "forecast": _serialize(prediction),
     }
+    # A numeric answer's floor (_usable_floor), which every rebuild of the
+    # published forecast applies (live_score.load_records).
+    if getattr(prediction, "floor", None) is not None:
+        row["floor"] = prediction.floor
     if extra:
         row.update(extra)
     try:
@@ -261,6 +265,36 @@ def _publishes_alone(name: str) -> bool:
     agent, or a stand-in that only reads the briefing, keeps the pool.
     """
     return name.startswith(_AGENT_NAMES) and "opus" in name.lower()
+
+
+_FLOOR_LINE = re.compile(r"^[ \t>*_-]*Floor[ \t*_]*:[ \t*_]*\$?([-+]?\d[\d,]*(?:\.\d+)?)", re.IGNORECASE | re.MULTILINE)
+
+
+def _read_floor(text: str) -> float | None:
+    """The last "Floor: XX" line of a numeric answer (a cumulative count's latest official figure), or None."""
+    found = _FLOOR_LINE.findall(text)
+    if not found:
+        return None
+    try:
+        return float(found[-1].replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _usable_floor(floor: float | None, percentiles: list) -> float | None:
+    """
+    The stated floor when the answer's own percentiles agree with it: at or
+    below the lowest one. A floor above it is a contradiction or a unit slip
+    (the parser model may have converted the percentiles but not the floor),
+    so none is applied. The mass a floor removes is then only what the 15%
+    widening and the interpolation's tail put under the answer's lowest
+    percentile: on 22 past cumulative counts, +2.02 per count and never a
+    cost (resultados_2026-12-03/releituras/RESULTADO.md, section 8).
+    """
+    if floor is None or not percentiles:
+        return None
+    lowest = min(float(p.value) for p in percentiles)
+    return floor if floor <= lowest else None
 
 
 _PROBABILITY_LINE = re.compile(
@@ -1563,6 +1597,11 @@ class ForecasterBot(ForecastBot):
             (f) A brief description of an unexpected scenario that results in a high outcome.
             {width_lines}
 
+            If the outcome is a running total that can only rise (a cumulative
+            count or sum to date) and you found its latest official figure,
+            write that figure on its own line before your final answer, as
+            "Floor: XX", in the same units as your percentiles.
+
             The last thing you write is your final answer as:
             "
             Percentile 1: XX (lowest number value)
@@ -1636,8 +1675,11 @@ class ForecasterBot(ForecastBot):
             percentiles = _parse_percentile_lines(text)
             if percentiles is None or not in_range(percentiles[len(percentiles) // 2].value):
                 percentiles = await self._structure(text, list[Percentile], additional_instructions=parsing_instructions)
+            floor = _usable_floor(_read_floor(text), percentiles)
+            if floor is not None:
+                logger.info(f"{question.page_url}: floor {_fmt_num(floor)} stated; no mass below it")
             distribution = SmoothDistribution.build(
-                percentiles, question, method=self._cdf_method, widen=self._cdf_widen, integer=counts,
+                percentiles, question, method=self._cdf_method, widen=self._cdf_widen, integer=counts, floor=floor,
             )
             # Guard: a median far outside the question's range usually means a
             # unit or power-of-ten slip in the answer or the parse.

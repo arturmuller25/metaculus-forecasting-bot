@@ -322,6 +322,8 @@ All optional; defaults live in `main.py`. See `.env.example`.
 | `OPENROUTER_FALLBACK_KEY` | none | an OpenRouter key of your own, used instead of `OPENROUTER_API_KEY` when that key has less than `FALLBACK_BELOW` dollars left |
 | `FALLBACK_BELOW` | `3` | remaining balance, in USD, below which the fallback key takes over |
 
+Cumulative counts carry a floor. The numeric prompt asks for a "Floor: XX" line when the outcome is a running total that can only rise and its latest official figure is known. When the stated floor is at or below the answer's own lowest percentile, the CDF keeps no mass below the grid point just under it (`numeric_cdf.cut_below`); a floor above that percentile is ignored as a contradiction or a unit slip. The floor is written in the record, and `live_score.py`, `variants.py` and the shadow board apply it when they rebuild the forecast. On 22 past cumulative counts it would have gained +2.02 per count and never cost anything.
+
 ## Running on GitHub Actions
 
 `.github/workflows/forecast.yml` runs the bot on a schedule. Each scheduled

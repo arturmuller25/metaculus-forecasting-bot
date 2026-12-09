@@ -74,10 +74,14 @@ def test_prompt_carries_the_arm():
     for p in (band, old):
         assert "\n(f) A brief description" in p and "\nThe last thing you write is your final answer as:" in p
         assert "\nPercentile 99: XX (highest number value)" in p
-    # The old arm is the prompt as it was before the split, blank lines included.
+    # The old arm is the prompt as it was before the split, blank lines included,
+    # with the floor paragraph (2026-12-09) added to both arms before the answer.
+    floor = ("If the outcome is a running total that can only rise (a cumulative\ncount or sum to date) and you found "
+             "its latest official figure,\nwrite that figure on its own line before your final answer, as\n"
+             "\"Floor: XX\", in the same units as your percentiles.\n\nThe last thing you write")
     assert ("results in a high outcome.\n\nYou remind yourself that good forecasters are humble and set wide 90/10\n"
-            "confidence intervals to account for unknown unknowns.\n\nThe last thing you write") in old
-    assert "results in a high outcome.\n(g) The spread" in band and "unknown unknowns.\n\nThe last thing" in band
+            "confidence intervals to account for unknown unknowns.\n\n" + floor) in old
+    assert "results in a high outcome.\n(g) The spread" in band and "unknown unknowns.\n\n" + floor in band
     assert old.lstrip().startswith("You are a professional") and band.lstrip().startswith("You are a professional")
     head_band = band.split("(f) A brief description")[0]
     head_old = old.split("(f) A brief description")[0]

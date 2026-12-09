@@ -174,7 +174,10 @@ def sonnet_member(case: Case) -> str:
 
 
 def _points(forecasts) -> list[list[tuple[float, float]]]:
-    return [[tuple(p) for p in f] for f in forecasts]
+    from numeric_cdf import Floored, floor_of
+
+    # A member's floor (numeric_cdf.Floored) travels with its points.
+    return [Floored([tuple(p) for p in f], floor_of(f)) for f in forecasts]
 
 
 async def _pool(case: Case, forecasts: list) -> list[float]:

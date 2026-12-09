@@ -113,6 +113,41 @@ def integer_steps(heights: np.ndarray, lower: float, upper: float, keep: float =
     return (1 - keep) * steps + keep * heights
 
 
+class Floored(list):
+    """
+    A member's recorded percentiles, [[percentile, value], ...], carrying the
+    floor its answer stated (bot._read_floor), so every rebuild of the
+    published forecast applies it as production did (live_score.load_records
+    wraps the records; forecast_replay.published_cdf reads it).
+    """
+
+    def __init__(self, points, floor: float | None = None):
+        super().__init__(points)
+        self.floor = floor
+
+
+def floor_of(points) -> float | None:
+    return getattr(points, "floor", None)
+
+
+def cut_below(heights: np.ndarray, locations: np.ndarray, cut: float) -> np.ndarray:
+    """
+    A CDF with no mass below `cut` (a location on the 0-1 axis): the mass that
+    was below it is spread over the rest in proportion, so the CDF is 0 up to
+    the cut and (h - m) / (1 - m) above, m being its height at the cut. Under
+    a cumulative count's floor the outcome cannot fall, so the cut never costs
+    and the outcome's bucket gains 50 ln(1 / (1 - m)) points (B17 on 22 past
+    counts: +2.02 per count, resultados_2026-12-03/releituras/RESULTADO.md, 8).
+    The library's standardization then puts back the minimum it requires.
+    """
+    if not 0.0 < cut < 1.0:
+        return heights
+    m = float(np.interp(cut, locations, heights))
+    if m <= 0.0 or m >= 0.99:
+        return heights
+    return np.clip(np.where(locations <= cut, 0.0, (heights - m) / (1.0 - m)), 0.0, 1.0)
+
+
 def minimum_step(heights: list[float], floor: float = 5.05e-05) -> list[float]:
     """
     A CDF whose smallest step between neighbouring points is at least what
@@ -215,6 +250,10 @@ class SmoothDistribution(NumericDistribution):
     # Steps at the integers (integer_steps), for counts asked on a continuous
     # axis (is_count_question).
     integer: bool = False
+    # A value the outcome cannot fall below (a cumulative count's latest
+    # official figure, never above the answer's own lowest percentile):
+    # no mass below the grid point just under it (cut_below).
+    floor: float | None = None
 
     @classmethod
     def build(
@@ -226,6 +265,7 @@ class SmoothDistribution(NumericDistribution):
         widen_low: float | None = None,
         integer: bool = False,
         pull_far_tails: bool = False,
+        floor: float | None = None,
     ) -> SmoothDistribution:
         # Only for a statistical baseline, whose far tails are real
         # (within_library_reach). A model's answer keeps the library's refusal:
@@ -234,7 +274,7 @@ class SmoothDistribution(NumericDistribution):
         if pull_far_tails:
             percentiles = within_library_reach(percentiles, question)
         base = NumericDistribution.from_question(percentiles, question)
-        return cls(**base.model_dump(), method=method, widen=widen, widen_low=widen_low, integer=integer)
+        return cls(**base.model_dump(), method=method, widen=widen, widen_low=widen_low, integer=integer, floor=floor)
 
     def _stretched(self, declared: list[Percentile]) -> list[Percentile]:
         heights = np.array([p.percentile for p in declared])
@@ -282,6 +322,9 @@ class SmoothDistribution(NumericDistribution):
         heights = np.clip(heights, 0.0, 1.0)
         if self.integer and self.zero_point is None:
             heights = integer_steps(heights, self.lower_bound, self.upper_bound)
+        if self.floor is not None:
+            # One grid step under the floor, so the floor's own bucket keeps its mass.
+            heights = cut_below(heights, locations, self._nominal_location_to_cdf_location(self.floor) - 1 / (size - 1))
         heights = heights.tolist()
         if self.standardize_cdf:
             heights = minimum_step(self._standardize_cdf(heights))
