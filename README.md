@@ -315,7 +315,8 @@ All optional; defaults live in `main.py`. See `.env.example`.
 | `ALERTS` | off | GitHub Actions repository variable: `1` runs `alerts.py` at the end of each production run and lets `watch.yml` open its alerts (they are issues, which are public in a public repository); without it the watch still starts a forecast run when one is missing |
 | `ALERT_KEY_BELOW` | `40` | GitHub Actions repository variable: `alerts.py` opens an issue when the OpenRouter key has less than this many dollars left |
 | `MAX_COST_PER_RUN` | `5.00` | cost cap per run in USD (web search cost is not tracked) |
-| `CALIBRATION_A`, `CALIBRATION_B` | `1.0`, `0.0` | Platt scaling coefficients of the final binary forecast; production sets `CALIBRATION_A=1.1` since 2026-12-09 (the shadow board's `extremize_1.1`, +0.70 per question on 24 binaries, P 0.68) |
+| `CALIBRATION_A`, `CALIBRATION_B` | `1.0`, `0.0` | Platt scaling coefficients of the final binary forecast; production sets `CALIBRATION_A=1.1` since 2026-12-09 (the shadow board's `extremize_1.1`, +0.70 per question on 24 binaries, P 0.68; on all 165 resolved binaries the best fit is about 1.4 and a fit on the older half gains +1.46 on the newer half) |
+| `BINARY_CLIP` | `0.02` | Publish band of a binary forecast after calibration, `BINARY_CLIP` to 1 minus it (2026-12-10, the clip the leaders advise; before the 1.1 extremize no published binary went past it) |
 | `NUMERIC_CDF` | `pchip` | how percentiles become the numeric CDF: `pchip`, `pchip-body` or `linear` (the library's) |
 | `NUMERIC_WIDEN` | `1.05` | stretch of the percentiles from the median before building the CDF; `1` leaves them as given (1.15 until 2026-12-09, when the shadow board promoted 1.05) |
 | `NUMERIC_STEPS` | on | counts asked on a continuous axis ("How many people...", buckets narrower than one unit) get a CDF in steps at the integers (`numeric_cdf.is_count_question`); `0` turns it off |

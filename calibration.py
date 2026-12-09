@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import csv
 import math
+import os
 from dataclasses import dataclass
 
 import numpy as np
@@ -32,6 +33,13 @@ import numpy as np
 # Metaculus rejects 0% and 100%.
 FLOOR = 0.01
 CEIL = 0.99
+# What a published binary may reach after calibration. 2% to 98% since
+# 2026-12-10: the leaders' advice in notebook 46789 (#60, #83) clips there,
+# our published binaries never went past it before the 1.1 extremize, and
+# 1.1 would turn a 2% into 1.4%. A miss at 1% costs 100 log points more
+# than at 2%; a hit at 2% costs 1.5 less than at 1%. Env BINARY_CLIP.
+PUBLISH_FLOOR = float(os.getenv("BINARY_CLIP", "0.02"))
+PUBLISH_CEIL = 1 - PUBLISH_FLOOR
 MIN_QUESTIONS = 20
 # Temporal test: the newest share of questions (at least MIN_RECENT) is held
 # out; the fit on the rest needs at least MIN_QUESTIONS.
@@ -55,10 +63,10 @@ def sigmoid(x: float) -> float:
 
 
 def apply_platt(p: float, a: float = 1.0, b: float = 0.0) -> float:
-    """Applies the transform and clips to [FLOOR, CEIL]."""
+    """Applies the transform and clips to [PUBLISH_FLOOR, PUBLISH_CEIL]."""
     if a == 1.0 and b == 0.0:
-        return min(max(p, FLOOR), CEIL)
-    return min(max(sigmoid(a * logit(p) + b), FLOOR), CEIL)
+        return min(max(p, PUBLISH_FLOOR), PUBLISH_CEIL)
+    return min(max(sigmoid(a * logit(p) + b), PUBLISH_FLOOR), PUBLISH_CEIL)
 
 
 # ----------------------------------------------------------------------------

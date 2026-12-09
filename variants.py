@@ -728,6 +728,13 @@ VARIANTS = (
             "the binary pool times 1.1 in log-odds"),
     Variant("extremize_1.2", BOLDNESS, "free", 0.5, BINARY, SELECTION_END, extremized(1.2),
             "the binary pool times 1.2 in log-odds"),
+    # 2026-12-10: over all 165 resolved binaries the Platt slope fits at about
+    # 1.4 (calib_bin.py), a fit read from the outcomes, so these two count
+    # only questions published from today on.
+    Variant("extremize_1.3", BOLDNESS, "free", 0.5, BINARY, "2026-12-10", extremized(1.3),
+            "the binary pool times 1.3 in log-odds"),
+    Variant("extremize_1.4", BOLDNESS, "free", 0.5, BINARY, "2026-12-10", extremized(1.4),
+            "the binary pool times 1.4 in log-odds"),
     Variant("agent_weight_2", MEMBER_MIX, "free", 0.5, GROUPS_ALL, SELECTION_END, agent_weight_2,
             "B1: the agent member weighs 2 against 1"),
     # The rule for P5 (REGRA_BINARIAS_AO_VIVO.md, 29/11) was written before any

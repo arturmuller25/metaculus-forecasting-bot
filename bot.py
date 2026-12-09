@@ -2016,9 +2016,12 @@ class ForecasterBot(ForecastBot):
         """
         aggregate = await super()._aggregate_predictions(predictions, question)
 
-        if isinstance(aggregate, float) and (self._cal_a, self._cal_b) != (1.0, 0.0):
+        if isinstance(aggregate, float):
+            # Always through apply_platt: with A=1, B=0 it still clips to the
+            # 2% to 98% publish band (calibration.PUBLISH_FLOOR).
             calibrated = apply_platt(aggregate, self._cal_a, self._cal_b)
-            logger.info(f"Calibration: {aggregate:.4f} -> {calibrated:.4f}")
+            if calibrated != aggregate:
+                logger.info(f"Calibration: {aggregate:.4f} -> {calibrated:.4f}")
             aggregate = calibrated
 
         # Guard: under log scoring one confident miss erases about eleven
