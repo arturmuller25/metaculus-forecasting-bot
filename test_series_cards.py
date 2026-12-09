@@ -20,8 +20,11 @@ FALL = {
     'How many Swiss regions will be classified as "Extremely Dry" on December 1, 2026?': "Swiss drought platform",
     "What will be the nationwide wastewater detection category of EV-D68 on December 1, 2026?": "WastewaterSCAN",
     "How many mass shootings will occur in the US in December 2026, according to the Mass Shooting Tracker?": "Mass Shooting Tracker",
+    "What will be the highest intraday value of the VVIX for the two-week period through November 27, 2026?": "market price",
+    "What will be the closing value of the S&P 500 index on December 18, 2026?": "market price",
 }
 OTHERS = ("Will Donald Trump and Vladimir Putin meet in person before December 1, 2026?",
+          "Will COP31 in Antalya close more than 24 hours after its scheduled end?",
           "How many different drivers will win a Grand Prix in the 2026 F1 season?",
           "What will Salesforce report for GAAP diluted EPS for Q3 FY2027?", "", None)
 PROMPT = "Question text.\n\nSome lines.\n\nThe last thing you write is your final answer."

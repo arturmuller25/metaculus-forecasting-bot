@@ -60,6 +60,12 @@ _SHOOTINGS = """Series card (US mass shootings per month, Mass Shooting Tracker)
 - What to weigh: the count already in the month from the data file, plus the daily rate for the rest of the month from the same weeks of past years of the same tracker (it falls from autumn into December), and holidays.
 - Trap: a wide distribution when much of the month is already observed; the question's range changes between instances, so check where the outcome sits against the bounds."""
 
+_MARKET = """Series card (market price, index or volatility value at a time or over a window):
+- Source: the series the question names, read at the resolution's exact moment: Yahoo Finance chart data (query1.finance.yahoo.com/v8/finance/chart/<symbol>), Close for futures and indices, and Adj Close for stocks only if the question says so; volatility indices from Cboe's own files (https://cdn-api.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv, and the same path with VVIX_History.csv); yields and spreads from FRED (https://fred.stlouisfed.org/graph/fredgraph.csv?id=SERIES).
+- Continuous futures (ES=F, NQ=F, GC=F, CL=F) follow one contract and roll on Yahoo's own schedule: on its expiry day ES=F shows the special opening settlement and switches contract only the next day. Check which contract the series shows on the resolution date and whether a roll falls inside the window.
+- If the question resolves at a time of day, the last bar before that minute is the starting point, not the previous close; if it resolves on the window's highest intraday value, the window's high so far is a floor.
+- Width: take it from the series' own recent daily moves over the days left (trading days only, NYSE holidays out), wider when a scheduled event (results release, central bank decision, CPI or payrolls) falls inside the window."""
+
 # (pattern on the question's title, card). The first match wins.
 CARDS: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"(?i)\bCDC\b.*\btravel (health )?(advisory|notice)"), _CDC),
@@ -69,6 +75,9 @@ CARDS: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"(?i)swiss\b.*\b(dry|drought)|switzerland.*\bdrought"), _SWISS),
     (re.compile(r"(?i)wastewater"), _WWSCAN),
     (re.compile(r"(?i)mass shooting"), _SHOOTINGS),
+    (re.compile(r"(?i)(highest|lowest) (intraday|closing) (value|price|level)|"
+                r"\b(close|closing (price|value|level)|settle(ment)?)\b.*\b(S&P|Nasdaq|Dow|VIX|VVIX|index|futures|"
+                r"shares|stock|yield|Treasury|gold|oil|crude|bitcoin|ether|price of)\b"), _MARKET),
 )
 
 _FINAL_ANSWER = "\n\nThe last thing you write"
