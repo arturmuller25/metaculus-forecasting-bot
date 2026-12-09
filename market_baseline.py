@@ -50,6 +50,14 @@ EWMA_LAMBDA = 0.94
 # the 96 resolved Market Pulse questions, removing the drift scored 0.9 points
 # worse per question (90% interval -2.0 to +0.2), so it stays off.
 DEMEAN = os.getenv("MARKET_DEMEAN", "0").strip() == "1"
+
+# Stretch of the level-at-end distribution around its median, by symbol. The
+# 10-year yield's baseline is too wide: its 10th to 90th percentile range held
+# 88% of 172 windows since 2020 (target 80%), and 0.9 scored +1.1 per question
+# [90% CI +0.45; +1.76] against 1.0; the same on the HY spread did not gain
+# (+0.2, CI across zero), so it stays at 1.0
+# (resultados_2026-12-03/comentarios_lideres/ANALISE_MARKET_PULSE.md, 6, item 4).
+LEVEL_WIDTH = {"^TNX": 0.9}
 # Yahoo answers 429 to a full browser string from a script and accepts this
 # short one (checked 2026-10-12).
 _UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Accept": "*/*"}
@@ -487,6 +495,10 @@ def compute(spec: Spec, as_of: date) -> Baseline | None:
         z = z - z.mean()
     step = z * vol[-1] * math.sqrt(horizon)
     samples = last.close * np.exp(step) if how == "log" else last.close + step
+    k = LEVEL_WIDTH.get(symbol, 1.0)
+    if k != 1.0:
+        median = float(np.median(samples))
+        samples = median + k * (samples - median)
     return Baseline(spec, last.day, {spec.names[0]: last.close}, _quantiles(samples), window, gap, len(z),
                     _vol_note(vol[-1], vol[60:], how, unit), unit)
 
