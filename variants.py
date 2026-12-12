@@ -703,6 +703,31 @@ def stretched_capped(k: float, cap: float) -> Callable[[Case], Awaitable[list[fl
     return build
 
 
+MULTIPLE_CHOICE = ("multiple_choice",)
+
+
+def powered(p: list[float], k: float) -> list[float]:
+    """Each option's probability raised to k and renormalized: k above 1 sharpens toward the favorite."""
+    raised = [max(float(x), 0.0) ** k for x in p]
+    total = sum(raised)
+    if total <= 0:
+        return [float(x) for x in p]
+    return [x / total for x in raised]
+
+
+def mc_powered(k: float) -> Callable[[Case], Awaitable[list[float]]]:
+    """
+    Idea from KCAP2.0's code (2026-12-12 review, NOVIDADES_CODIGO.md; no
+    license, so the idea only, written here): sharpen multiple choice by
+    raising each option to k. No number was published for it.
+    """
+
+    async def build(case: Case) -> list[float]:
+        return powered(await today(case), k)
+
+    return build
+
+
 TODAY = Variant("today", "titular", "free", 0.0, GROUPS_ALL, SELECTION_END, today,
                 "the pool as production publishes it")
 
@@ -774,5 +799,9 @@ VARIANTS = (
             "at least 2% of the mass beyond each open bound (nostreambot)"),
     Variant("stretch_1.5_cap10", BOLDNESS, "free", 0.5, BINARY, "2026-12-04", stretched_capped(1.5, 0.10),
             "the binary forecast times 1.5 in log-odds, not stretched past 10% or 90% (Pirohuni)"),
+    # 2026-12-12 review of open code: KCAP2.0 sharpens multiple choice; fixed
+    # before any of our multiple choice outcomes were read for it.
+    Variant("mc_power_1.5", MC_POOL, "free", 0.5, MULTIPLE_CHOICE, "2026-12-12", mc_powered(1.5),
+            "multiple choice: each option's probability to the power 1.5, renormalized (KCAP2.0)"),
 )
 BY_NAME = {v.name: v for v in VARIANTS}
