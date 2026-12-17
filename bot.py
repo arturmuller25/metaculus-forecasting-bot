@@ -168,6 +168,28 @@ def with_v3(prompt: str, post_id: int | None, *blocks: str) -> str:
     return prompt.replace(_FINAL_ANSWER, "\n\n" + "\n\n".join(blocks) + _FINAL_ANSWER, 1)
 
 
+_RESOLUTION_CHECK = """Resolution mechanics. Before you settle on a number, read how the question resolves and check four things:
+1. The newest data at the source itself: open the resolution source and list its latest releases or files. A new release is often published, or reachable by changing the date in its URL or file name, before any page links to it or the news reports it. Use the newest one you can reach, with its date.
+2. Data already published: when the outcome adds up a period that has started (a month, a quarter, a count to date), compute from the part already published plus an estimate of the part left, not from a feel for the total.
+3. What happens if nothing changes: if the source may not publish again before the resolution date, or the asset may stop trading (suspension, delisting, holiday), the question resolves on the last value. Estimate that chance from the source's own publishing record (how many of its recent updates came on time) and give it to the current value.
+4. The exact snapshot: the time, timezone, version and units of the value the question reads."""
+
+
+def with_resolution_check(prompt: str) -> str:
+    """
+    The prompt with the resolution-mechanics lines put just before its
+    final-answer line, on every question and every A/B arm (2026-12-17,
+    resultados_2026-12-17: the leaders' and Metaculus's agents' largest wins
+    over us came from the source's newest file before it was linked, the
+    period already published, and the value holding when the source does not
+    update or the stock is suspended). Common to all arms, it leaves the
+    prompt A/Bs comparable. RESOLUTION_CHECK=0 turns it off.
+    """
+    if (os.getenv("RESOLUTION_CHECK") or "1").strip() == "0" or _FINAL_ANSWER not in prompt:
+        return prompt
+    return prompt.replace(_FINAL_ANSWER, "\n\n" + _RESOLUTION_CHECK + _FINAL_ANSWER, 1)
+
+
 def numeric_band_arm(post_id: int | None) -> str:
     """
     "band" or "old": whether a numeric question's prompt asks for the spread
@@ -1441,6 +1463,7 @@ class ForecasterBot(ForecastBot):
         arm = binary_base_rate_arm(question.id_of_post)
         prompt = prompt.replace("{base_rate}", BASE_RATE_COUNTED if arm == "counted" else BASE_RATE_OLD, 1)
         prompt = with_v3(prompt, question.id_of_post, _V3_DEADLINE, _V3_RECORDS)
+        prompt = with_resolution_check(prompt)
         prompt = with_card(prompt, question.question_text)
 
         answers = await self._ask_models(question, prompt, self._parse_binary, research)
@@ -1560,6 +1583,7 @@ class ForecasterBot(ForecastBot):
             """
         )
         prompt = with_v3(prompt, question.id_of_post, _V3_COUNTS, _V3_RECORDS)
+        prompt = with_resolution_check(prompt)
         prompt = with_card(prompt, question.question_text)
 
         parsing_instructions = clean_indents(
@@ -1688,6 +1712,7 @@ class ForecasterBot(ForecastBot):
             """
         )
         prompt = with_v3(prompt, question.id_of_post, _V3_PARTS, _V3_RECORDS)
+        prompt = with_resolution_check(prompt)
         prompt = with_card(prompt, question.question_text)
         # 13 percentiles instead of 6 since 2026-10-09: on the MiniBench round 1
         # replay (numeric_rules_replay.py) the pair scored +3.32 per question

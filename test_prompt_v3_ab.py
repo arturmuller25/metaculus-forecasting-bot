@@ -97,9 +97,11 @@ def test_blocks_by_type():
             assert text not in old, (kind, text)
         for text in ABSENT[kind]:
             assert text not in v3, (kind, text)
-        # The blocks sit just before the final-answer line, which stays last.
+        # The blocks sit just before the resolution-mechanics lines (common to
+        # both arms, bot.with_resolution_check), then the final-answer line.
         tail = v3.split("The last thing you write")[0].rstrip()
-        assert tail.endswith("and say which."), kind
+        assert tail.endswith(bot._RESOLUTION_CHECK), kind
+        assert tail[: -len(bot._RESOLUTION_CHECK)].rstrip().endswith("and say which."), kind
         assert "start from the betting market" in v3 and "betting market" not in old, kind
 
 
