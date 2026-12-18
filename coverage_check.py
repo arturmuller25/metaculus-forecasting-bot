@@ -97,10 +97,13 @@ def main_mode_tournaments() -> list:
     library as main.py reads them, so a new season moves the open check along
     with the bot. TOURNAMENTS when the library cannot be imported.
     """
+    # AI_COMPETITION_IDS (main._ids_from_env) adds a new season by variable.
+    seasonal = [int(p.strip()) if p.strip().isdigit() else p.strip()
+                for p in (os.getenv("AI_COMPETITION_IDS") or "").split(",") if p.strip()]
     try:
         from forecasting_tools import MetaculusClient
 
-        return [MetaculusClient.CURRENT_AI_COMPETITION_ID, MetaculusClient.CURRENT_MINIBENCH_ID]
+        return (seasonal or [MetaculusClient.CURRENT_AI_COMPETITION_ID]) + [MetaculusClient.CURRENT_MINIBENCH_ID]
     except Exception as exc:  # noqa: BLE001 - the check must still run
         warn(f"could not read the tournaments from forecasting_tools ({type(exc).__name__}: {exc}); using {TOURNAMENTS}")
         return list(TOURNAMENTS)

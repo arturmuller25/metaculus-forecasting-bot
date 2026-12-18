@@ -210,6 +210,11 @@ jobs:
           # Tournaments outside FutureEval, run Claude-only (Anthropic key),
           # comma-separated modes, e.g. "market_pulse,animal_futures".
           EXTRA_MODES: ${{ vars.EXTRA_MODES }}
+          # The seasonal tournaments, comma-separated project ids or slugs
+          # (main.py, _ids_from_env); empty: the library's current ones
+          # (33121, market-pulse-26q4). For Spring 2027 and Market Pulse 27Q1.
+          AI_COMPETITION_IDS: ${{ vars.AI_COMPETITION_IDS }}
+          MARKET_PULSE_IDS: ${{ vars.MARKET_PULSE_IDS }}
           # Listing by schedule in those modes (main.py, _add_open_by_time):
           # "0" turns it off; hours during which a question the API does not
           # call open is still tried (empty: 0, never).

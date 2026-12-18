@@ -55,6 +55,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           ALERTS: ${{ vars.ALERTS }}
           DRY_RUN: ${{ github.event.inputs.dry_run }}
+          # The seasonal tournaments the bot runs on (forecast.yml, main.py).
+          AI_COMPETITION_IDS: ${{ vars.AI_COMPETITION_IDS }}
           # Read by litellm, which forecasting_tools imports for the
           # tournament ids: it skips downloading a price list the watch does
           # not use.

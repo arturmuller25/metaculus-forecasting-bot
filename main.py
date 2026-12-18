@@ -1312,15 +1312,38 @@ CLAUDE_ONLY = {
 }
 
 
+def _ids_from_env(name: str, default: list) -> list:
+    """
+    The tournaments a mode runs on, from a comma-separated repository variable
+    of project ids or slugs (AI_COMPETITION_IDS, MARKET_PULSE_IDS), or the
+    library's current ones when it is empty. The library's ids are fixed in
+    its release (33121 and market-pulse-26q4 in 0.3.1), so a new season
+    (Spring 2027, Market Pulse 27Q1) is added here, by variable, without a
+    release; listing both ids covers the weeks the two overlap.
+    """
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return list(default)
+    ids: list = []
+    for part in raw.split(","):
+        part = part.strip()
+        if part:
+            ids.append(int(part) if part.isdigit() else part)
+    if ids:
+        logger.info(f"{name}: {ids}")
+    return ids or list(default)
+
+
 async def run(mode: str, publish: bool, samples: int, limit: int | None) -> list:
     bot = build_bot(publish, samples)
     client = MetaculusClient()
 
     targets = {
-        "tournament": [client.CURRENT_AI_COMPETITION_ID, client.CURRENT_MINIBENCH_ID],
+        "tournament": _ids_from_env("AI_COMPETITION_IDS", [client.CURRENT_AI_COMPETITION_ID])
+        + [client.CURRENT_MINIBENCH_ID],
         "minibench": [client.CURRENT_MINIBENCH_ID],
         "cup": [client.CURRENT_METACULUS_CUP_ID],
-        "market_pulse": [client.CURRENT_MARKET_PULSE_ID],
+        "market_pulse": _ids_from_env("MARKET_PULSE_IDS", [client.CURRENT_MARKET_PULSE_ID]),
         "animal_futures": [33016],
         "test": ["bot-testing-area"],
     }
