@@ -36,6 +36,7 @@ import cc_code_tool
 logger = logging.getLogger(__name__)
 
 URL = "https://openrouter.ai/api/v1/responses"
+KEY_URL = "https://openrouter.ai/api/v1/key"
 # Metaculus, and a competing bot's site that publishes its forecasts (it came
 # up in a test search on 2026-12-23).
 BLOCKED_DOMAINS = [*af.BLOCKED_DOMAINS, "agenticlearning.ai"]
@@ -43,6 +44,10 @@ MAX_OUTPUT_TOKENS = 32000
 MAX_ROUNDS = 14  # requests per call; the last ones have no tools
 # Upstream USD after which the tools are taken away and the answer is asked for.
 COST_CAP = 2.0
+# USD the sponsored key must still have for a call to start: the parser, the
+# reserve and the rest of the season's questions live on the same key, and a
+# call cost 1.25 on average in the first run on the runner (2026-12-23).
+KEY_FLOOR = 25.0
 _KEEP_ENV = ("PATH", "HOME", "SYSTEMROOT", "TEMP", "TMP", "DOCKER_HOST")
 
 # What differs from agent_forecaster._SYSTEM: the tools. Each passage has to be
@@ -159,6 +164,16 @@ class GptAgent(af.AgentForecaster):
     def _cost(self, s: dict) -> float | None:
         return round(s.get("upstream_cost", 0.0), 4)
 
+    async def _key_left(self, client: httpx.AsyncClient) -> float | None:
+        """USD left on the key; None when it has no limit or cannot be read (the call then goes on)."""
+        try:
+            r = await client.get(KEY_URL, headers={"Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}"}, timeout=20)
+            left = (r.json().get("data") or {}).get("limit_remaining")
+            return None if left is None else float(left)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"Could not read the OpenRouter balance: {type(exc).__name__}")
+            return None
+
     async def _post(self, client: httpx.AsyncClient, body: dict) -> dict:
         for attempt in range(3):
             r = await client.post(URL, json=body, headers={"Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}"})
@@ -225,6 +240,9 @@ class GptAgent(af.AgentForecaster):
         search = {"type": "web_search", "filters": {"blocked_domains": BLOCKED_DOMAINS}}
         text = ""
         async with httpx.AsyncClient(timeout=float(self.time_limit_s)) as client, _Tools() as local:
+            left = await self._key_left(client)
+            if left is not None and left < KEY_FLOOR:
+                raise RuntimeError(f"the key has ${left:.2f} left, below the ${KEY_FLOOR:.0f} kept for the other calls")
             for number in range(MAX_ROUNDS):
                 spent = number >= MAX_ROUNDS - 2 or s.get("upstream_cost", 0.0) >= COST_CAP
                 if spent and items[-1].get("role") != "user":

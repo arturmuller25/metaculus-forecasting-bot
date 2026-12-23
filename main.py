@@ -678,7 +678,10 @@ def build_bot(publish: bool, samples: int) -> ForecasterBot:
         from gpt_agent import GptAgent
 
         try:
-            partner = GptAgent.from_spec(partner_spec)
+            # Only on the Fall tournament: a call costs over a dollar, a
+            # MiniBench round has 60 questions, and the gain was measured on
+            # Fall questions (mixed on MiniBench, one round down, one up).
+            partner = _SeatByTournament(None, GptAgent.from_spec(partner_spec), FALL_PROJECT_ID)
         except ValueError as exc:
             logger.warning(f"AGENT_PARTNER_SPEC cannot run ({exc}); the agent goes on without a partner")
 

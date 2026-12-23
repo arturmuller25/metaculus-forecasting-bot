@@ -725,14 +725,14 @@ class ForecasterBot(ForecastBot):
                         f"recorded as <agent>{TWICE_SUFFIX} and combined with the first")
 
         # AGENT_PARTNER_SPEC (with AGENT_ALONE): an agent of another model
-        # family asked on every question and pooled with the Opus one as an
+        # family asked on the Fall tournament's questions and pooled with the Opus one as an
         # equal (gpt_agent.py has the evidence). It takes the place of the
         # second Opus run, which is then recorded as a shadow and pooled only
         # when the partner fails; when the Opus agent fails, the partner is
         # published by itself.
         self._agent_partner = agent_partner if self._agent_alone else None
         if self._agent_partner is not None:
-            logger.info(f"Agent partner: {self._agent_partner.record_name} is pooled with the agent on every question")
+            logger.info(f"Agent partner: {self._agent_partner.record_name} is pooled with the agent")
 
         # Research providers used in addition to the primary research model,
         # detected from the keys present or forced with RESEARCH_PROVIDERS.
@@ -1139,6 +1139,8 @@ class ForecasterBot(ForecastBot):
         reserve = [self._reserve] if self._reserve is not None else []
         second_ask = [ask(members[agent_at][0], members[agent_at][1], "second", TWICE_SUFFIX)] if twice else []
         partner_llm = self._agent_partner if alone_on else None
+        if hasattr(partner_llm, "for_question"):  # main._SeatByTournament: None outside its tournament
+            partner_llm = partner_llm.for_question(question)
         partner_ask = [ask(partner_llm.record_name, partner_llm, "partner")] if partner_llm is not None else []
         results = await asyncio.gather(
             *(ask(name, llm, "member") for name, llm in members),

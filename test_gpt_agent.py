@@ -30,7 +30,7 @@ def reply(*output, cost=0.1):
             "usage": {"input_tokens": 10, "output_tokens": 5, "cost_details": {"upstream_inference_cost": cost}}}
 
 
-def drive(*replies):
+def drive(*replies, left=100.0):
     """The agent on canned replies: (answer or exception name, request bodies, stats)."""
     agent, bodies, queue = G.GptAgent.from_spec(GPT), [], list(replies)
 
@@ -38,7 +38,10 @@ def drive(*replies):
         bodies.append({**body, "input": list(body["input"])})
         return queue.pop(0)
 
-    agent._post = post
+    async def key_left(client):
+        return left
+
+    agent._post, agent._key_left = post, key_left
     try:
         out = asyncio.run(agent.invoke(PROMPT))
     except Exception as exc:  # noqa: BLE001
@@ -70,9 +73,13 @@ assert out.endswith("Probability: 12%") and stats["repaired"] and "tools" not in
 out, bodies, _ = drive(reply(call, cost=G.COST_CAP), reply(said("Probability: 9%")))
 assert out.endswith("9%") and "tools" not in bodies[1]
 assert drive(reply(said("no")), reply(said("no")))[0] == "RuntimeError"
+# A key near its limit is kept for the other calls; one that cannot be read does not stop the agent.
+out, bodies, _ = drive(reply(said("Probability: 5%")), left=G.KEY_FLOOR - 1)
+assert out == "RuntimeError" and not bodies
+assert drive(reply(said("Probability: 5%")), left=None)[0].endswith("5%")
 
 
-def ask(opus, gpt, second=None, numeric=False):
+def ask(opus, gpt, second=None, numeric=False, project=None):
     """(published answers, records) of _ask_models; None makes a forecaster fail."""
     def fake(name, *values):
         queue = list(values)
@@ -89,9 +96,12 @@ def ask(opus, gpt, second=None, numeric=False):
         _ensemble=[fake(SONNET, 0.9), seat], _agent_seat=seat, _agent_alone=True, _agent_twice=numeric,
         _agent_partner=fake(GPT, gpt), _reserve=None, _shadows=[], _deferred_shadows=[], _cc_queue=[], _cc_shadows=[],
         model_failures={}, _gap_agent=None, _supervisor=None)
+    if project is not None:
+        me._agent_partner = main._SeatByTournament(None, me._agent_partner, main.FALL_PROJECT_ID)
     rec = []
     saved, B._record = B._record, lambda q, name, role, p, extra=None: rec.append((role, name, p))
-    q = B.NumericQuestion.model_construct(page_url="u") if numeric else SimpleNamespace(page_url="u")
+    q = B.NumericQuestion.model_construct(page_url="u", default_project_id=project) if numeric else SimpleNamespace(
+        page_url="u", default_project_id=project)
 
     async def parse(text):
         return float(text)
@@ -116,6 +126,10 @@ assert got == [(OPUS, 0.2), (GPT, 0.4)] and ("shadow", OPUS + B.TWICE_SUFFIX, 0.
 assert ask(0.2, None, 0.3, numeric=True)[0] == [(OPUS, 0.2), (OPUS + B.TWICE_SUFFIX, 0.3)]
 got, rec, _ = ask(None, 0.4, 0.3, numeric=True)
 assert got == [(GPT, 0.4)] and ("shadow", OPUS + B.TWICE_SUFFIX, 0.3) in rec
+# On the Fall tournament only: a MiniBench question keeps the two Opus runs.
+assert ask(0.2, 0.4, project=main.FALL_PROJECT_ID)[0] == [(OPUS, 0.2), (GPT, 0.4)]
+assert ask(0.2, 0.4, project=33228)[0] == [(OPUS, 0.2)]
+assert ask(0.2, 0.4, 0.3, numeric=True, project=33228)[0] == [(OPUS, 0.2), (OPUS + B.TWICE_SUFFIX, 0.3)]
 # Market Pulse runs never get it.
 assert main.CLAUDE_ONLY["AGENT_PARTNER_SPEC"] == ""
 print("test_gpt_agent: OK")
