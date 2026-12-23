@@ -35,7 +35,9 @@ on:
 
 # One run at a time, so two runs never forecast the same question.
 concurrency:
-  group: forecast
+  # A manual test run (mode "test", nothing in the season's tournaments) does
+  # not wait behind production, nor take the place of its queued successor.
+  group: ${{ github.event.inputs.mode == 'test' && 'forecast-test' || 'forecast' }}
   cancel-in-progress: false
 
 jobs:
@@ -178,6 +180,10 @@ jobs:
           # Seconds the API agent has for a question (empty: 300; the Opus
           # agent took up to 178 s in the 2026-11-29 dry run).
           AGENT_TIME_LIMIT: ${{ vars.AGENT_TIME_LIMIT }}
+          # An agent of another model family pooled with the one AGENT_ALONE
+          # publishes, e.g. gpt-agent/openai/gpt-6.3-astra@high, on the
+          # OpenRouter key (gpt_agent.py); empty: none.
+          AGENT_PARTNER_SPEC: ${{ vars.AGENT_PARTNER_SPEC }}
           # Forecasters on the Claude Code CLI (cc_forecaster.py), named in
           # SHADOW_MODELS as claudecode/<model>@<effort> or
           # claudecode-agent/<model>@<effort> and recorded only. The token of

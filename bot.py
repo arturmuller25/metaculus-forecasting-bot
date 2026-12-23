@@ -592,6 +592,7 @@ class ForecasterBot(ForecastBot):
         reserve: tuple[str, GeneralLlm] | None = None,
         agent_seat: Any = None,
         agent_alone: bool = False,
+        agent_partner: Any = None,
         packet_llm: GeneralLlm | None = None,
         market_llm: GeneralLlm | None = None,
         gap_agent: Any = None,
@@ -722,6 +723,16 @@ class ForecasterBot(ForecastBot):
         if self._agent_twice:
             logger.info("Agent twice (AGENT_TWICE=1): numeric and discrete questions get a second agent run, "
                         f"recorded as <agent>{TWICE_SUFFIX} and combined with the first")
+
+        # AGENT_PARTNER_SPEC (with AGENT_ALONE): an agent of another model
+        # family asked on every question and pooled with the Opus one as an
+        # equal (gpt_agent.py has the evidence). It takes the place of the
+        # second Opus run, which is then recorded as a shadow and pooled only
+        # when the partner fails; when the Opus agent fails, the partner is
+        # published by itself.
+        self._agent_partner = agent_partner if self._agent_alone else None
+        if self._agent_partner is not None:
+            logger.info(f"Agent partner: {self._agent_partner.record_name} is pooled with the agent on every question")
 
         # Research providers used in addition to the primary research model,
         # detected from the keys present or forced with RESEARCH_PROVIDERS.
@@ -1114,7 +1125,7 @@ class ForecasterBot(ForecastBot):
                 logger.warning(f"{name} ({role}): answer could not be parsed")
                 self.model_failures[f"{name} ({role})"] = self.model_failures.get(f"{name} ({role})", 0) + 1
                 return None
-            if role not in ("reserve", "second") and not (alone_on and role == "member"):
+            if role not in ("reserve", "second", "partner") and not (alone_on and role == "member"):
                 _record(question, name, role, prediction, _agent_fields(name, role, text))
             return name, prediction, text
 
@@ -1127,32 +1138,43 @@ class ForecasterBot(ForecastBot):
             self._cc_research[question.id_of_question] = research
         reserve = [self._reserve] if self._reserve is not None else []
         second_ask = [ask(members[agent_at][0], members[agent_at][1], "second", TWICE_SUFFIX)] if twice else []
+        partner_llm = self._agent_partner if alone_on else None
+        partner_ask = [ask(partner_llm.record_name, partner_llm, "partner")] if partner_llm is not None else []
         results = await asyncio.gather(
             *(ask(name, llm, "member") for name, llm in members),
             *(ask(name, llm, "reserve") for name, llm in reserve),
             *second_ask,
+            *partner_ask,
             *(ask(name, llm, "shadow") for name, llm in quick),
         )
         answers = [r for r in results[: len(members)] if r is not None]
         spare = results[len(members)] if reserve else None
         second = results[len(members) + len(reserve)] if twice else None
+        partner = results[len(members) + len(reserve) + len(second_ask)] if partner_ask else None
         alone = None
         if alone_on:
             agent = results[agent_at]
             if agent is not None and _publishes_alone(agent[0]):
                 alone = agent
+            elif partner is not None:
+                # The Opus agent gave nothing: its partner is the agent published.
+                alone, partner = partner, None
+                _record(question, alone[0], "member", alone[1])
             for r in answers:
                 role = "member" if alone is None or r is alone else "benched"
                 _record(question, r[0], role, r[1], _agent_fields(r[0], role, r[2]))
         if second is not None:
             # Published with the first run only when both are Opus agents that
             # answered; otherwise kept as a shadow, never pooled.
-            role = "member" if alone is not None and _publishes_alone(second[0]) else "shadow"
+            pooled = partner is None and alone is not None and _publishes_alone(alone[0]) and _publishes_alone(second[0])
+            role = "member" if pooled else "shadow"
             _record(question, second[0], role, second[1], _agent_fields(second[0], role, second[2]))
             if role == "shadow":
                 second = None
         elif twice:
             logger.warning(f"{question.page_url}: the agent's second run gave no answer; one run published")
+        if partner is not None:
+            _record(question, partner[0], "member", partner[1])
         if alone is not None:
             if spare is not None:
                 _record(question, spare[0], "shadow", spare[1])
@@ -1163,8 +1185,11 @@ class ForecasterBot(ForecastBot):
                    if benched else "; no other member answered")
                 + (f"; reserve {spare[0]} recorded as a shadow" if spare is not None else "")
                 + (f"; a second run {second[0]} {_short(second[1])} combined with it" if second is not None else "")
+                + (f"; its partner {partner[0]} {_short(partner[1])} pooled with it" if partner is not None else "")
             )
             header = (
+                f"Published: the agents {alone[0]} and {partner[0]}, pooled as equals (AGENT_PARTNER_SPEC). "
+                if partner is not None else
                 (f"Published: the forecast of the agent {alone[0]} alone (AGENT_ALONE). " if second is None else
                  f"Published: the agent {alone[0]} alone (AGENT_ALONE), two independent runs with their CDFs "
                  f"combined (AGENT_TWICE). ")
@@ -1175,6 +1200,8 @@ class ForecasterBot(ForecastBot):
             answers = [(alone[0], alone[1], f"{header}\n\n{alone[2]}")]
             if second is not None:
                 answers.append(second)
+            if partner is not None:
+                answers.append(partner)
         elif spare is not None:
             _record(question, spare[0], "shadow", spare[1])
             if len(answers) < 2:

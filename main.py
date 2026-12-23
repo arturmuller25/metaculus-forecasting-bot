@@ -669,6 +669,19 @@ def build_bot(publish: bool, samples: int) -> ForecasterBot:
     if agent_alone and agent_member is None:
         logger.warning("AGENT_ALONE=1 without an agent member in this run: every question is pooled as usual")
 
+    # AGENT_PARTNER_SPEC, e.g. "gpt-agent/openai/gpt-6.3-astra@high": an agent
+    # of another family pooled with the one AGENT_ALONE publishes
+    # (gpt_agent.py). On the OpenRouter key, so never in the Claude-only runs.
+    partner = None
+    partner_spec = os.getenv("AGENT_PARTNER_SPEC", "").strip()
+    if partner_spec and agent_alone and agent_member is not None and os.getenv("OPENROUTER_API_KEY", "").strip():
+        from gpt_agent import GptAgent
+
+        try:
+            partner = GptAgent.from_spec(partner_spec)
+        except ValueError as exc:
+            logger.warning(f"AGENT_PARTNER_SPEC cannot run ({exc}); the agent goes on without a partner")
+
     reserve = None
     reserve_model = os.getenv("RESERVE_MODEL", "").strip()
     if ensemble and reserve_model and reserve_model not in _members:
@@ -771,6 +784,7 @@ def build_bot(publish: bool, samples: int) -> ForecasterBot:
         reserve=reserve,
         agent_seat=agent_member,
         agent_alone=agent_alone and agent_member is not None,
+        agent_partner=partner,
         packet_llm=packet_llm,
         market_llm=market_llm,
         gap_agent=gap_agent,
@@ -1296,6 +1310,7 @@ CLAUDE_ONLY = {
     # No agent, so nothing to publish alone; set anyway so the variable of
     # the tournament runs can never reach these.
     "AGENT_ALONE": "0",
+    "AGENT_PARTNER_SPEC": "",
     "RESERVE_MODEL": "",
     "DIRECT_ANTHROPIC": "1",
     "ANTHROPIC_FALLBACK": "0",
