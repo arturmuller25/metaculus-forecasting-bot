@@ -382,6 +382,10 @@ _PROBABILITY_LINE = re.compile(
 )
 
 
+# Asked when the parser model on OpenAI fails (ForecasterBot._structure).
+PARSER_FALLBACK = "openrouter/anthropic/claude-haiku-5.5"
+
+
 def _read_probability(text: str) -> float | None:
     """The last "Probability: ZZ%" line of a binary answer as a fraction, or None when there is none from 0 to 100."""
     found = _PROBABILITY_LINE.findall(text)
@@ -1495,7 +1499,10 @@ class ForecasterBot(ForecastBot):
         CreditExhausted, which the callers answer by reading the answer with
         code, and once this process was refused (anthropic_credit.py) it is
         not asked at all: it could only fail, after the library's retries.
-        Any other parser behaves as structure_output does.
+        When a parser on OpenAI fails, PARSER_FALLBACK (Claude, same key) is
+        asked once: on 2026-12-19 the OpenAI account behind the key had no
+        credit for three hours, and question 47044 closed unanswered although
+        the agent had answered it on every try.
         """
         parser = self.get_llm("parser", "llm")
         on_anthropic = str(getattr(parser, "model", "")).startswith("anthropic/")
@@ -1510,19 +1517,24 @@ class ForecasterBot(ForecastBot):
             if on_anthropic and anthropic_credit.refused(exc):
                 anthropic_credit.latch(exc)
                 raise anthropic_credit.CreditExhausted(f"{type(exc).__name__}: {exc}") from exc
-            raise
+            if not str(getattr(parser, "model", "")).startswith("openrouter/openai/"):
+                raise
+            logger.warning(f"Parser model failed ({type(exc).__name__}); asking {PARSER_FALLBACK}")
+            return await structure_output(
+                text, output_type, model=GeneralLlm(model=PARSER_FALLBACK, temperature=None, timeout=60, allowed_tries=2),
+                num_validation_samples=1, **kwargs,
+            )
 
     async def _parse_binary(self, reasoning: str) -> float:
         try:
             parsed: BinaryPrediction = await self._structure(reasoning, BinaryPrediction)
-        except anthropic_credit.CreditExhausted:
-            # The parser model cannot run without Anthropic credit (the
-            # Claude-only runs): the final "Probability: ZZ%" line the prompt
-            # asks for is read with code instead.
+        except Exception as exc:  # noqa: BLE001 - whatever stopped the parser, the answer is still there
+            # The final "Probability: ZZ%" line the prompt asks for is read
+            # with code instead.
             value = _read_probability(reasoning)
             if value is None:
                 raise
-            logger.warning("The parser model cannot run without Anthropic credit; read the probability line with code")
+            logger.warning(f"The parser model failed ({type(exc).__name__}); read the probability line with code")
         else:
             value = parsed.prediction_in_decimal
 

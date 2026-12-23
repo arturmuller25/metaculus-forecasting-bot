@@ -488,6 +488,10 @@ def part_1() -> None:
         before = described["before"][label]
         for key in ("members", "reserve", "build log", "result", "records", "logs", "failures", "calls",
                     "claude code loaded"):
+            if key == "result" and "parser" in label:
+                # Until 2026-12-23 a failed parser lost the binary answer; the code reads it now.
+                check(f"1. {label}: binary answer kept", now[key].pop("binary parse"), 0.4)
+                before[key].pop("binary parse")
             check(f"1. {label}: {key} as before", wiring(now[key]) == wiring(before[key]), True)
             if now[key] != before[key]:
                 print(f"       before {before[key]}\n       now    {now[key]}")
@@ -846,8 +850,8 @@ async def part_6() -> None:
             outcome = "parsed"
         except Exception as exc:  # noqa: BLE001
             outcome = type(exc).__name__
-        check("6d. a parser on OpenRouter: its error raised as before, nothing latched",
-              [outcome, anthropic_credit.latched()], ["BadRequestError", None])
+        check("6d. a parser on OpenRouter: read by code too, nothing latched",
+              [outcome, anthropic_credit.latched()], ["parsed", None])
     finally:
         bot_module.structure_output = saved
 
