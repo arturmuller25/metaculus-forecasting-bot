@@ -5,11 +5,13 @@ blocks land in a file of their own, fetched page text kept, opaque bytes
 
     uv run python test_agent_events.py
 """
+import asyncio
 import json
 import os
 import shutil
 import sys
 import tempfile
+from types import SimpleNamespace
 
 import agent_forecaster as af
 
@@ -72,6 +74,36 @@ if files:
 s2 = {"question": "q"}
 agent._keep_events({}, s2)
 check("10. no blocks, no file", len(os.listdir(folder)) == 1 and "events_file" not in s2)
+
+
+# Claude Opus 5.6 refuses its earlier thinking blocks when the system prompt
+# changed since: one forecast keeps one date, even across midnight UTC.
+class _Stream:
+    def __init__(self, kwargs):
+        sent.append(kwargs)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return False
+
+    async def get_final_message(self):
+        return SimpleNamespace(stop_reason="end_turn", content=[], usage=None)
+
+
+sent, dates = [], iter(["2026-12-23", "2026-12-24", "2026-12-25"])
+client = SimpleNamespace(messages=SimpleNamespace(stream=lambda **kw: _Stream(kw)))
+dated = af.AgentForecaster(model="claude-opus-5-6", effort="xhigh")
+dated._today = lambda: next(dates)
+dated._add_usage = lambda *_: None
+live = {}
+for _ in range(2):
+    asyncio.run(dated._request(client, [], [], {"requests": 0, "stop_reasons": []}, live))
+check("11. one system prompt per forecast", sent[0]["system"] == sent[1]["system"] and "2026-12-23" in sent[0]["system"])
+asyncio.run(dated._request(client, [], [], {"requests": 0, "stop_reasons": []}, {}))
+check("12. the next forecast reads the new date", "2026-12-23" not in sent[2]["system"])
+check("13. Opus 5.6 has a list price", "claude-opus-5-6" in af.PRICES)
 
 os.environ["AGENT_EVENTS_DIR"] = ""
 s3 = {"question": "q"}

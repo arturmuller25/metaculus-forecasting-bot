@@ -21,7 +21,7 @@ import cc_forecaster as cc
 DEFAULT_SPECS = (
     "claudecode/claude-sonnet-5-5@low",
     "claudecode-agent/claude-sonnet-5-5@low",
-    "claudecode-agent/claude-opus-5-5@xhigh",
+    "claudecode-agent/claude-opus-5-6@xhigh",
     "claudecode/claude-fable-5-2@low",
 )
 

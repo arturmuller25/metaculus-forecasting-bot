@@ -51,6 +51,7 @@ logger = logging.getLogger(__name__)
 PRICES: dict[str, tuple[float, float, float, float]] = {
     "claude-sonnet-5": (2.0, 2.5, 0.20, 10.0),
     "claude-sonnet-5-5": (2.0, 2.5, 0.10, 10.0),
+    "claude-opus-5-6": (4.0, 5.0, 0.20, 20.0),
     "claude-opus-5-5": (4.0, 5.0, 0.20, 20.0),
     "claude-opus-5": (5.0, 6.25, 0.50, 25.0),
     "claude-fable-5-1": (10.0, 12.5, 0.25, 50.0),
@@ -60,7 +61,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 # Thinking plus code plus the written answer, per response. Streaming is used,
 # so a large cap does not risk HTTP timeouts.
-MAX_TOKENS = 32000
+MAX_TOKENS = 64000
 # A long server-tool turn can pause (stop_reason "pause_turn") and is resumed
 # by re-sending it. It never paused in the tests of 2026-10-08, even with 14
 # code runs in one turn.
@@ -568,11 +569,15 @@ class AgentForecaster:
 
     async def _request(self, client: Any, messages: list[dict], tools: list[dict],
                        s: dict, live: dict, no_tools: bool = False) -> tuple[Any, list[dict]]:
+        # One date for the whole forecast: a system prompt that changes between
+        # requests (midnight UTC) makes Claude Opus 5.6 refuse its own earlier
+        # thinking blocks with a 400.
+        today = live.setdefault("today", self._today())
         kwargs: dict[str, Any] = dict(
             model=self.api_model,
             max_tokens=MAX_TOKENS,
             system=self.system.format(
-                today=self._today(),
+                today=today,
                 searches=self.search_cap,
                 fetches=self.fetch_cap,
                 minutes=max(1, round(self.time_limit_s / 60)),
