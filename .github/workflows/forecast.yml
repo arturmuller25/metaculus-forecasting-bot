@@ -184,6 +184,7 @@ jobs:
           # publishes, e.g. gpt-agent/openai/gpt-6.3-astra@high, on the
           # OpenRouter key (gpt_agent.py); empty: none.
           AGENT_PARTNER_SPEC: ${{ vars.AGENT_PARTNER_SPEC }}
+          AGENT_PARTNER_TOURNAMENTS: ${{ vars.AGENT_PARTNER_TOURNAMENTS }}
           # Forecasters on the Claude Code CLI (cc_forecaster.py), named in
           # SHADOW_MODELS as claudecode/<model>@<effort> or
           # claudecode-agent/<model>@<effort> and recorded only. The token of

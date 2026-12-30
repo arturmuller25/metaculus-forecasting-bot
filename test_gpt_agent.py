@@ -130,6 +130,17 @@ assert got == [(GPT, 0.4)] and ("shadow", OPUS + B.TWICE_SUFFIX, 0.3) in rec
 assert ask(0.2, 0.4, project=main.FALL_PROJECT_ID)[0] == [(OPUS, 0.2), (GPT, 0.4)]
 assert ask(0.2, 0.4, project=33228)[0] == [(OPUS, 0.2)]
 assert ask(0.2, 0.4, 0.3, numeric=True, project=33228)[0] == [(OPUS, 0.2), (OPUS + B.TWICE_SUFFIX, 0.3)]
+# AGENT_PARTNER_TOURNAMENTS lists several, by id or slug: MiniBench by its slug, which stays from round to round.
+gpt = SimpleNamespace(model=GPT, record_name=GPT)
+seat = main._SeatByTournament(None, gpt, *main._ids_from_env("NOT_SET", [main.FALL_PROJECT_ID]))
+mini = SimpleNamespace(default_project_id=33240, api_json={"projects": {"default_project": {"id": 33240, "slug": "minibench"}}})
+fall, spring, pulse = (SimpleNamespace(default_project_id=i) for i in (main.FALL_PROJECT_ID, 33232, 33131))
+assert [seat.for_question(q) for q in (fall, spring, mini, pulse)] == [gpt, None, None, None]
+os.environ["AGENT_PARTNER_TOURNAMENTS"] = "33121, 33232,minibench"
+seat = main._SeatByTournament(None, gpt, *main._ids_from_env("AGENT_PARTNER_TOURNAMENTS", [main.FALL_PROJECT_ID]))
+assert [seat.for_question(q) for q in (fall, spring, mini, pulse)] == [gpt, gpt, gpt, None]
+wf = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".github", "workflows", "forecast.yml"), encoding="utf-8").read()
+assert "AGENT_PARTNER_TOURNAMENTS: ${{ vars.AGENT_PARTNER_TOURNAMENTS }}" in wf
 # Market Pulse runs never get it.
 assert main.CLAUDE_ONLY["AGENT_PARTNER_SPEC"] == ""
 print("test_gpt_agent: OK")

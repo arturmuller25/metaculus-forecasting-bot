@@ -544,9 +544,9 @@ def _in_tournament(question, tournament) -> bool:
 
 class _SeatByTournament:
     """
-    The agent's seat with one forecaster for the questions of one tournament
-    (AGENT_MEMBER_SPEC_FALL on the Fall tournament's) and another for the
-    rest (AGENT_MEMBER_SPEC, on MiniBench's). bot._ask_models asks
+    The agent's seat with one forecaster for the questions of the tournaments
+    given (AGENT_MEMBER_SPEC_FALL on the Fall tournament's) and another for
+    the rest (AGENT_MEMBER_SPEC, on MiniBench's). bot._ask_models asks
     for_question() which one answers a question and records and pools the
     answer under that one's name; None leaves the seat empty on the question,
     and the reserve covers it. The tournament is read from the question
@@ -554,17 +554,17 @@ class _SeatByTournament:
     that mixes their questions, gives each question the right agent.
     """
 
-    def __init__(self, default, chosen, tournament) -> None:
-        self._default, self._chosen, self._tournament = default, chosen, tournament
+    def __init__(self, default, chosen, *tournaments) -> None:
+        self._default, self._chosen, self._tournaments = default, chosen, tournaments
         self.seats = tuple(seat for seat in (default, chosen) if seat is not None)
         self.model = self.seats[0].model
         names = [getattr(seat, "record_name", seat.model) if seat is not None else "no agent" for seat in (default, chosen)]
         # For the bot's log line only: each answer is recorded under the name
         # of the forecaster chosen for its question.
-        self.record_name = f"{names[0]} ({names[1]} on tournament {tournament})"
+        self.record_name = f"{names[0]} ({names[1]} on tournament {', '.join(str(t) for t in tournaments)})"
 
     def for_question(self, question):
-        return self._chosen if _in_tournament(question, self._tournament) else self._default
+        return self._chosen if any(_in_tournament(question, t) for t in self._tournaments) else self._default
 
     async def invoke(self, prompt: str) -> str:
         # Not reached: bot._ask_models picks the seat of each question first.
@@ -678,10 +678,14 @@ def build_bot(publish: bool, samples: int) -> ForecasterBot:
         from gpt_agent import GptAgent
 
         try:
-            # Only on the Fall tournament: a call costs over a dollar, a
-            # MiniBench round has 60 questions, and the gain was measured on
-            # Fall questions (mixed on MiniBench, one round down, one up).
-            partner = _SeatByTournament(None, GptAgent.from_spec(partner_spec), FALL_PROJECT_ID)
+            # A call costs over a dollar, so the partner answers only in the
+            # tournaments of AGENT_PARTNER_TOURNAMENTS (ids or slugs, the
+            # Fall one when empty) and stops at gpt_agent.KEY_FLOOR. On the
+            # 52 MiniBench round 7 questions both of Metaculus's own agents
+            # answered, the pool of Opus 5.5 and GPT-6.3 Astra scored +4.0
+            # points per question over that Opus (90% interval +0.1 to +7.8).
+            partner = _SeatByTournament(None, GptAgent.from_spec(partner_spec),
+                                        *_ids_from_env("AGENT_PARTNER_TOURNAMENTS", [FALL_PROJECT_ID]))
         except ValueError as exc:
             logger.warning(f"AGENT_PARTNER_SPEC cannot run ({exc}); the agent goes on without a partner")
 
