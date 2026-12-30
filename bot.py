@@ -522,6 +522,11 @@ def _parse_percentile_lines(text: str) -> list[Percentile] | None:
     return [Percentile(percentile=k / 100, value=found[k]) for k in levels]
 
 
+# Seconds for one question's AskNews searches (two calls and the library's 12 s
+# pause take about 15). Its client has no timeout of its own.
+ASKNEWS_LIMIT_S = 120
+
+
 async def _asknews_latest(searcher: Any, query: str) -> str:
     """AskNews latest-news search only (1 call), formatted like AskNewsSearcher's full search."""
     from asknews_sdk import AsyncAskNewsSDK
@@ -776,11 +781,11 @@ class ForecasterBot(ForecastBot):
             # resolve within days, so they get the latest news only; the
             # seasonal tournament keeps both searches.
             if any("minibench" in slug for slug in question.tournament_slugs or []):
-                return await _asknews_latest(searcher, question.question_text)
+                return await asyncio.wait_for(_asknews_latest(searcher, question.question_text), ASKNEWS_LIMIT_S)
             # The _async variant: get_formatted_news is synchronous and returns
             # a str, so awaiting it fails (silently, since provider errors are
             # caught in run_research).
-            return await searcher.get_formatted_news_async(question.question_text)
+            return await asyncio.wait_for(searcher.get_formatted_news_async(question.question_text), ASKNEWS_LIMIT_S)
         if name == "exa":
             from forecasting_tools import SmartSearcher
 
@@ -803,6 +808,8 @@ class ForecasterBot(ForecastBot):
             if direct:
                 try:
                     return await claude_search.research(prompt)
+                except claude_search.SearchTimeout:
+                    raise  # the time is spent: no second search on OpenRouter
                 except Exception as exc:  # noqa: BLE001 - fall back to OpenRouter below
                     if os.getenv("ANTHROPIC_FALLBACK", "").strip() == "0":
                         raise
