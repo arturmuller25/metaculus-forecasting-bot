@@ -233,6 +233,33 @@ def within_library_reach(percentiles: list[Percentile], question) -> list[Percen
     return out
 
 
+def only_outer_tails_far(percentiles: list[Percentile], question) -> bool:
+    """
+    Whether an answer the library would refuse for a percentile more than
+    twice the bound range past a bound is a wide forecast and not a unit slip:
+    the median lies inside the bounds, the 20th to 80th percentiles inside
+    that reach, and the far ones are past an open bound. On 2026-12-30 (post
+    47325, bounds 0.95 to 10.05) three models with medians near 8 were dropped
+    for a P90 to P99 of 30 to 130, the GPT partner among them; the slip of
+    post 45517 had its 60th percentile already out of reach.
+    """
+    lo, hi = float(question.lower_bound), float(question.upper_bound)
+    span = hi - lo
+    points = sorted((float(p.percentile), float(p.value)) for p in percentiles)
+    if not span > 0 or len(points) < 3 or not points[0][0] < 0.5 < points[-1][0]:
+        return False
+    heights, values = zip(*points)
+    if not lo <= float(np.interp(0.5, heights, values)) <= hi:
+        return False
+    above = [h for h, v in points if v > hi + 2 * span]
+    below = [h for h, v in points if v < lo - 2 * span]
+    return (
+        bool(above or below)
+        and (not above or (min(above) > 0.8 and bool(getattr(question, "open_upper_bound", False))))
+        and (not below or (max(below) < 0.2 and bool(getattr(question, "open_lower_bound", False))))
+    )
+
+
 class SmoothDistribution(NumericDistribution):
     # "pchip" runs the cubic through the declared percentiles and the bound
     # anchors. With only P10 to P90 declared, its slope at an open bound can
@@ -267,11 +294,11 @@ class SmoothDistribution(NumericDistribution):
         pull_far_tails: bool = False,
         floor: float | None = None,
     ) -> SmoothDistribution:
-        # Only for a statistical baseline, whose far tails are real
-        # (within_library_reach). A model's answer keeps the library's refusal:
-        # a tail that far out is more often a unit slip (post 45517: an answer
-        # in percent on a question in fractions) than a forecast.
-        if pull_far_tails:
+        # A statistical baseline's far tails are real (within_library_reach).
+        # A model's answer keeps the library's refusal, because a tail that far
+        # out can be a unit slip (post 45517: an answer in percent on a question
+        # in fractions), unless only its outer tails are far.
+        if pull_far_tails or only_outer_tails_far(percentiles, question):
             percentiles = within_library_reach(percentiles, question)
         base = NumericDistribution.from_question(percentiles, question)
         return cls(**base.model_dump(), method=method, widen=widen, widen_low=widen_low, integer=integer, floor=floor)
