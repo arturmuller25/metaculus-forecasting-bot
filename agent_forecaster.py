@@ -112,7 +112,13 @@ _ALLOW_URL_TOOL = {
 _SYSTEM = """\
 You are an expert forecaster working alone with web_search, web_fetch, a \
 Python code_execution sandbox (call web_search and web_fetch from inside your \
-code when that helps you filter or compute) and allow_url. Today is {today} (UTC).
+code when that helps you filter or compute) and allow_url. Inside the code, \
+`await web_search({{"query": q}})` and `await web_fetch({{"url": u}})` return a \
+JSON string, so parse it with json.loads: it holds a list, for a search one \
+item per result with "title", "url", "page_age" and "content", for a fetch one \
+item with "content" (the page's text), and an item with "error_code" when the \
+call failed. Variables and files stay in the sandbox for the whole task, also \
+after allow_url, so never fetch the same page twice. Today is {today} (UTC).
 
 The user message is a forecasting task written for a forecaster without tools. \
 It contains the question, the resolution criteria and fine print, and a \
@@ -315,8 +321,10 @@ class AgentForecaster:
     rounded down), through each tool's max_uses. The API counts max_uses over
     the whole assistant turn, including the requests that follow an allow_url
     round (measured 2026-10-08: a second search after a client tool round got
-    max_uses_exceeded), so the same values go on every request and the cap is
-    exact. Code runs are not capped (they cost nothing extra and the time
+    max_uses_exceeded), so the same values go on every request. Calls made from
+    inside the code in an earlier request are not all counted: 11 of 102 calls
+    of Claude Opus 5.6 passed 6 fetches by 1 or 2 (2026-12-30). Code runs are
+    not capped (they cost nothing extra and the time
     limit bounds them); allow_url is capped at MAX_ALLOWED_URLS. time_limit_s
     is a hard limit on the whole call, after which invoke raises TimeoutError.
     """
@@ -567,8 +575,18 @@ class AgentForecaster:
         self._log(s)
         return text
 
+    @staticmethod
+    async def _stream(client: Any, kwargs: dict, live: dict) -> Any:
+        async with client.messages.stream(**kwargs) as stream:
+            live["stream"] = stream
+            msg = await stream.get_final_message()
+        live.pop("stream", None)
+        return msg
+
     async def _request(self, client: Any, messages: list[dict], tools: list[dict],
                        s: dict, live: dict, no_tools: bool = False) -> tuple[Any, list[dict]]:
+        import anthropic
+
         # One date for the whole forecast: a system prompt that changes between
         # requests (midnight UTC) makes Claude Opus 5.6 refuse its own earlier
         # thinking blocks with a 400.
@@ -592,10 +610,25 @@ class AgentForecaster:
         )
         if no_tools:
             kwargs["tool_choice"] = {"type": "none"}
-        async with client.messages.stream(**kwargs) as stream:
-            live["stream"] = stream
-            msg = await stream.get_final_message()
-        live.pop("stream", None)
+        # The sandbox of the earlier requests, with its files and variables.
+        # Without its id every request after an allow_url round or a pause got
+        # an empty one: 26 of 43 forecasts of 2026-12-25/30 lost pages they
+        # had already read (NameError, FileNotFoundError) and fetched again.
+        if live.get("container"):
+            kwargs["container"] = live["container"]
+        try:
+            msg = await self._stream(client, kwargs, live)
+        except anthropic.APIStatusError as exc:
+            # An expired or unknown sandbox: the documented way on is the same
+            # request without the id, in a new one.
+            if "container" not in kwargs or exc.status_code not in (400, 404) or "container" not in str(exc).lower():
+                raise
+            logger.warning(f"{self.model}: the sandbox of the earlier requests is gone; going on in a new one")
+            s["container_lost"] = True
+            live.pop("container")
+            del kwargs["container"]
+            msg = await self._stream(client, kwargs, live)
+        live["container"] = getattr(getattr(msg, "container", None), "id", None) or live.get("container")
         s["requests"] += 1
         s["stop_reasons"].append(msg.stop_reason)
         self._add_usage(s, msg.usage)

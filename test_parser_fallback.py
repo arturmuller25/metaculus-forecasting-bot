@@ -13,7 +13,7 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 import anthropic_credit
 import bot as B
 
-OPENAI, CLAUDE = "openrouter/openai/gpt-4o-mini", "anthropic/claude-haiku-4-5"
+OPENAI, CLAUDE = "openrouter/openai/gpt-6-luna", "anthropic/claude-haiku-4-5"
 
 
 def run(primary, broken, text):

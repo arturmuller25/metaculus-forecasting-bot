@@ -98,6 +98,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from typing import Any, Callable, Mapping, Protocol
 from urllib.parse import urljoin, urlsplit
 
@@ -167,6 +168,8 @@ MAX_REDIRECTS = 5
 MAX_URL_CHARS = 2_000
 FETCH_PORTS = frozenset({80, 443, 8080, 8443})
 PREVIEW_CHARS = 8_000  # of the text, shown to the model; the file keeps it all
+MIN_VISIBLE_CHARS = 200  # an HTML page with less visible text is shown as its code
+MAX_VISIBLE_INPUT = 1_500_000  # characters of a page read for its visible text
 FETCH_USER_AGENT = "Mozilla/5.0 (compatible; forecast-data-fetch/0.2)"
 # Never fetched: the bot may not read Metaculus (cc_forecaster denies it to
 # WebFetch too), and names that only make sense on a local network.
@@ -813,13 +816,78 @@ def _embedded_data_module():
 _EMBEDDED: Any = None
 
 
+def _is_html(text: str, got: "Fetched") -> bool:
+    kind = got.content_type.split(";", 1)[0].strip().lower()
+    return kind in ("text/html", "application/xhtml+xml") or (not kind and text.lstrip()[:1] == "<")
+
+
+class _VisibleText(HTMLParser):
+    """The text a reader sees on a page: no scripts, styles or drawings, one line per block, table cells split by |."""
+
+    SKIP = frozenset({"script", "style", "noscript", "template", "svg", "head"})
+    BLOCK = frozenset({"p", "div", "br", "li", "ul", "ol", "tr", "table", "section", "article", "header", "footer", "nav",
+                       "main", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "dt", "dd", "pre", "blockquote", "form",
+                       "option", "figure", "hr", "body"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self._skipping = ""  # the tag being skipped, with how many of it are open
+        self._open = 0
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        if self._skipping == "head" and tag == "body":  # a head that was never closed
+            self._skipping = ""
+        if self._skipping:
+            self._open += tag == self._skipping
+        elif tag in self.SKIP:
+            self._skipping, self._open = tag, 1
+        elif tag in self.BLOCK:
+            self.parts.append("\n")
+        elif tag in ("td", "th"):
+            self.parts.append(" | ")
+
+    def handle_startendtag(self, tag: str, attrs: list) -> None:
+        if not self._skipping and tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._skipping and tag == self._skipping:
+            self._open -= 1
+            if self._open <= 0:
+                self._skipping = ""
+        elif not self._skipping and tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self._skipping:
+            self.parts.append(data)
+
+
+def visible_text(page: str) -> str:
+    """
+    The visible text of an HTML page, or "" when it has almost none (a page
+    drawn by JavaScript) or cannot be read. Without it the model saw the
+    start of the page's code: on 17 of 18 pages of 2026-12-28 the 8,000
+    characters shown held no content, and a program run went on cleaning it.
+    """
+    parser = _VisibleText()
+    try:
+        parser.feed(page[:MAX_VISIBLE_INPUT])
+        parser.close()
+    except Exception:  # noqa: BLE001 - the raw page is shown instead
+        return ""
+    lines = (" ".join(line.split()).strip("| ") for line in "".join(parser.parts).split("\n"))
+    text = "\n".join(line for line in lines if line)
+    return text if len(text) >= MIN_VISIBLE_CHARS else ""
+
+
 def _hidden_data(text: str, got: "Fetched") -> str:
     """
     For an HTML page, the data it carries in its code (chart series, Next.js
     data, long tables, data links), as embedded_data words it; "" otherwise.
     """
-    kind = got.content_type.split(";", 1)[0].strip().lower()
-    if not (kind in ("text/html", "application/xhtml+xml") or (not kind and text.lstrip()[:1] == "<")):
+    if not _is_html(text, got):
         return ""
     module = _embedded_data_module()
     if module is None:
@@ -923,7 +991,8 @@ class Server:
                 "Downloads one public http or https URL as it is, with no summary and no JavaScript: a CSV, JSON, "
                 "API response, data table or text page. Saves the response for run_python as data/f1.csv, "
                 "data/f2.json and so on, and returns the file name, the HTTP status, the content type and the start "
-                f"of the text ({PREVIEW_CHARS:,} characters). For an HTML page it first lists the data the page "
+                f"of the text ({PREVIEW_CHARS:,} characters; of an HTML page, its visible text). For an HTML page it "
+                "first lists the data the page "
                 "carries in its code: chart series, Next.js page data, long tables, and links to data files "
                 "and chart CSVs. Sends no login and no cookie. Refuses metaculus.com, "
                 "local names and private addresses. Limits: "
@@ -1178,9 +1247,12 @@ class Server:
             return head + " It is not text: read it in run_python.", False
         if hidden:
             head += "\n" + hidden
-        shown = text[:PREVIEW_CHARS]
-        more = f" (first {len(shown):,} of {len(text):,} characters)" if len(text) > len(shown) else ""
-        return f"{head}\nText{more}:\n{shown}", False
+        readable = visible_text(text) if _is_html(text, got) else ""
+        label = "Visible text of the page, without its code" if readable else "Text"
+        readable = readable or text
+        shown = readable[:PREVIEW_CHARS]
+        more = f" (first {len(shown):,} of {len(readable):,} characters)" if len(readable) > len(shown) else ""
+        return f"{head}\n{label}{more}:\n{shown}", False
 
     # -- life cycle ---------------------------------------------------------
 

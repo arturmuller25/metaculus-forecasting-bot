@@ -257,7 +257,7 @@ All optional; defaults live in `main.py`. See `.env.example`.
 |---|---|---|
 | `FORECAST_MODEL` | `openrouter/openai/gpt-6.1-sol` | forecasting model when the ensemble is off |
 | `RESEARCH_MODEL` | `openrouter/openai/gpt-5.6-sol:online` | primary research model (web search); `none` leaves this source out of the briefing, and the other sources still run |
-| `PARSER_MODEL` | `openrouter/openai/gpt-4o-mini` | extracts structured values from model output |
+| `PARSER_MODEL` | `openrouter/openai/gpt-6-luna` | extracts structured values from model output |
 | `REASONING_EFFORT` | `high` | reasoning effort for forecasting models |
 | `RESEARCH_REASONING` | `low` | reasoning effort for research calls |
 | `ENSEMBLE_MODELS` | GPT-6.1 Sol, Claude Sonnet 5.5 | comma-separated ensemble of models that forecast from the briefing; the tournament runs set it to `openrouter/anthropic/claude-sonnet-5.5`; an entry `claudecode/<model>@<effort>\|<fallback model>` is a member on the Claude Code CLI whose fallback answers when it does not |
@@ -415,7 +415,7 @@ These spend API credits and publish nothing.
 | `agent_forecaster.py` | agentic forecaster on the Anthropic API (web search, page reading, code execution): a member with `AGENT_MEMBER=1`, or a shadow that runs after the forecasts are published with `SHADOW_MODELS=agent/claude-sonnet-5-5@xhigh` (at `high`, Sonnet 5.5 barely searched) |
 | `cc_forecaster.py` | forecaster on the Claude Code CLI and a Claude subscription: `claudecode/<model>@<effort>` (prompt only) and `claudecode-agent/<model>@<effort>` (web search and page reading), run as shadows after everything else or, with a fallback model, as a member |
 | `embedded_data.py` | the data a web page carries in its code but not in its text (the series behind a Highcharts or similar chart, `__NEXT_DATA__` and the Next.js stream, JSON-LD, `data-*` JSON, long tables) and its links to data files, with Datawrapper charts linked by the version-free CSV route; used by `resolution_fetch.py` and `fetch_raw`. Standard library only |
-| `cc_code_tool.py` | MCP server the Claude Code agent gets with `CC_CODE_TOOL=1`: `fetch_raw` (one public http(s) file, checked to a public address, no login, size and time limits; on an HTML page it also lists the data found in the page's code) and `run_python` (the program in a throwaway Docker container with no network, mount or host variable, the downloaded files in `data/`); `--selftest` checks the sandbox, `--cli-check` one real call |
+| `cc_code_tool.py` | MCP server the Claude Code agent gets with `CC_CODE_TOOL=1`: `fetch_raw` (one public http(s) file, checked to a public address, no login, size and time limits; on an HTML page it lists the data found in the page's code, then shows the visible text) and `run_python` (the program in a throwaway Docker container with no network, mount or host variable, the downloaded files in `data/`); `--selftest` checks the sandbox, `--cli-check` one real call |
 | `prompt_variants.py` | prompt variants for the Claude Code shadows (`<spec>+<variant>` in `SHADOW_MODELS`) |
 | `agent_test.py` | dry-run test of the agentic forecaster on recent questions |
 | `gap_fill.py` | second research pass that verifies the briefing against primary sources (a shadow experiment) |

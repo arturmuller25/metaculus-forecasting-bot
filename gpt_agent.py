@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import sys
+import uuid
 from typing import Any
 
 import httpx
@@ -41,8 +42,10 @@ KEY_URL = "https://openrouter.ai/api/v1/key"
 # up in a test search on 2026-12-23).
 BLOCKED_DOMAINS = [*af.BLOCKED_DOMAINS, "agenticlearning.ai"]
 MAX_OUTPUT_TOKENS = 32000
-MAX_ROUNDS = 14  # requests per call; the last ones have no tools
-# Upstream USD after which the tools are taken away and the answer is asked for.
+MAX_ROUNDS = 14  # requests per call; the last ones may not use the tools
+# Upstream USD after which no tool may be used and the answer is asked for. The
+# search budget is only asked for in the instructions: this and MAX_ROUNDS end
+# a call that ignores it.
 COST_CAP = 2.0
 # USD the sponsored key must still have for a call to start: the parser, the
 # reserve and the rest of the season's questions live on the same key, and a
@@ -55,7 +58,12 @@ _KEEP_ENV = ("PATH", "HOME", "SYSTEMROOT", "TEMP", "TMP", "DOCKER_HOST")
 _TOOL_TEXT = (
     (
         "web_search, web_fetch, a Python code_execution sandbox (call web_search and web_fetch from inside your "
-        "code when that helps you filter or compute) and allow_url.",
+        "code when that helps you filter or compute) and allow_url. Inside the code, "
+        '`await web_search({{"query": q}})` and `await web_fetch({{"url": u}})` return a JSON string, so parse it '
+        "with json.loads: it holds a list, for a search one item per result with \"title\", \"url\", \"page_age\" "
+        "and \"content\", for a fetch one item with \"content\" (the page's text), and an item with \"error_code\" "
+        "when the call failed. Variables and files stay in the sandbox for the whole task, also after allow_url, so "
+        "never fetch the same page twice.",
         "web_search (it also opens pages and finds text in them), fetch_raw (downloads one public URL as it is: a "
         "CSV, JSON, API response or page, saved for run_python in data/) and run_python (Python 3.12, standard "
         "library only, no network).",
@@ -189,19 +197,24 @@ class GptAgent(af.AgentForecaster):
             raise RuntimeError(f"HTTP {r.status_code}: {str(data.get('error'))[:300]}")
         raise AssertionError("unreachable")
 
-    async def _turn(self, client: httpx.AsyncClient, items: list[dict], tools: list[dict], s: dict, live: dict) -> list[dict]:
-        """One request; its output is added to `items` and returned."""
+    async def _turn(self, client: httpx.AsyncClient, items: list[dict], tools: list[dict], s: dict, live: dict,
+                    no_tools: bool = False) -> list[dict]:
+        """
+        One request; its output is added to `items` and returned. `tools` is
+        the same list on every request of a call, also when no tool may be
+        used any more (no_tools): the list is the start of the cached prefix,
+        and taking tools out of it charged the whole history again (about 0.70
+        of the 1.80 USD of a call that reached its caps, 2026-12-28).
+        session_id keeps the requests of a call on one provider's cache.
+        """
         body = {
-            "model": self._openrouter_id,
-            "instructions": self.system.format(
-                today=self._today(), searches=self.search_cap, fetches=self.fetch_cap,
-                minutes=max(1, round(self.time_limit_s / 60)),
-            ),
-            "input": items, "reasoning": {"effort": self.effort}, "max_output_tokens": MAX_OUTPUT_TOKENS,
+            "model": self._openrouter_id, "input": items, "tools": tools,
+            "reasoning": {"effort": self.effort}, "max_output_tokens": MAX_OUTPUT_TOKENS,
             "store": False, "include": ["reasoning.encrypted_content"],
+            "session_id": live.setdefault("session_id", uuid.uuid4().hex),
         }
-        if tools:
-            body["tools"] = tools
+        if no_tools:
+            body["tool_choice"] = "none"
         data = await self._post(client, body)
         output, usage = data.get("output") or [], data.get("usage") or {}
         s["requests"] += 1
@@ -210,6 +223,8 @@ class GptAgent(af.AgentForecaster):
         s["input_tokens"] += (usage.get("input_tokens") or 0) - cached
         s["cache_read_tokens"] += cached
         s["output_tokens"] += usage.get("output_tokens") or 0
+        # Per request [input, of it from the cache, output], to see a lost cache.
+        s.setdefault("usage_by_request", []).append([usage.get("input_tokens") or 0, cached, usage.get("output_tokens") or 0])
         s["upstream_cost"] = s.get("upstream_cost", 0.0) + (
             (usage.get("cost_details") or {}).get("upstream_inference_cost") or usage.get("cost") or 0.0)
         for item in output:
@@ -236,20 +251,27 @@ class GptAgent(af.AgentForecaster):
     async def _run(self, prompt: str, s: dict, live: dict) -> str:
         if not os.getenv("OPENROUTER_API_KEY", "").strip():
             raise RuntimeError("OPENROUTER_API_KEY is not set")
-        items: list[dict] = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": prompt}]}]
+        # The instructions as the first message, not in `instructions`: since
+        # GPT-6.2 that field goes after the history and is never cached.
+        system = self.system.format(today=self._today(), searches=self.search_cap, fetches=self.fetch_cap,
+                                    minutes=max(1, round(self.time_limit_s / 60)))
+        items: list[dict] = [
+            {"type": "message", "role": role, "content": [{"type": "input_text", "text": body}]}
+            for role, body in (("developer", system), ("user", prompt))
+        ]
         search = {"type": "web_search", "filters": {"blocked_domains": BLOCKED_DOMAINS}}
         text = ""
         async with httpx.AsyncClient(timeout=float(self.time_limit_s)) as client, _Tools() as local:
             left = await self._key_left(client)
             if left is not None and left < KEY_FLOOR:
                 raise RuntimeError(f"the key has ${left:.2f} left, below the ${KEY_FLOOR:.0f} kept for the other calls")
+            tools = [search, *local.specs]
             for number in range(MAX_ROUNDS):
                 spent = number >= MAX_ROUNDS - 2 or s.get("upstream_cost", 0.0) >= COST_CAP
                 if spent and items[-1].get("role") != "user":
                     items.append({"type": "message", "role": "user", "content": [
                         {"type": "input_text", "text": "The research budget is used up. Write your final answer now."}]})
-                tools = [] if spent else [*([search] if s["web_search_requests"] < self.search_cap else []), *local.specs]
-                output = await self._turn(client, items, tools, s, live)
+                output = await self._turn(client, items, tools, s, live, no_tools=spent)
                 calls = [i for i in output if i.get("type") == "function_call"]
                 if not calls:
                     text = self._text(output)
@@ -270,7 +292,8 @@ class GptAgent(af.AgentForecaster):
                 fmt = af._FORMATS.get(af._kind(prompt) or "", "the answer format the task specified")
                 items.append({"type": "message", "role": "user", "content": [
                     {"type": "input_text", "text": af._REPAIR.format(fmt=fmt)}]})
-                answer = af.finish_answer(text + "\n\n" + self._text(await self._turn(client, items, [], s, live)), prompt)
+                answer = af.finish_answer(text + "\n\n" + self._text(
+                    await self._turn(client, items, tools, s, live, no_tools=True)), prompt)
         if answer is None:
             raise RuntimeError(f"no {af._kind(prompt) or 'final'} answer block in the reply (stops: {s['stop_reasons']})")
         return answer

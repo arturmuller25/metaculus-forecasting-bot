@@ -75,7 +75,10 @@ if _HAS_OPENROUTER:
     # model alone, and the weaker member live in round 2.
     _FORECAST = "openrouter/openai/gpt-6.1-sol"
     _RESEARCH = "openrouter/openai/gpt-5.6-sol:online"
-    _PARSER = "openrouter/openai/gpt-4o-mini"
+    # Replaced gpt-4o-mini on 2026-12-30 (OpenAI turns it off on 2027-01-14):
+    # against the code reading of 106 recorded answers of the three types it
+    # was exact on all, gpt-4o-mini on 103.
+    _PARSER = "openrouter/openai/gpt-6-luna"
     # No Google model: this key has no usable Gemini quota (checked
     # 2026-09-18: zero quota for gemini-3.1-pro, 20 requests/min for
     # gemini-3.8-flash, which also returns only reasoning tokens, and the
@@ -103,6 +106,12 @@ FORECAST_MODEL = os.getenv("FORECAST_MODEL", _FORECAST)
 # "none" leaves the primary web research out (build_bot).
 RESEARCH_MODEL = (os.getenv("RESEARCH_MODEL") or "").strip() or _RESEARCH
 PARSER_MODEL = os.getenv("PARSER_MODEL", _PARSER)
+
+
+def _parser_temperature(model: str) -> float | None:
+    """0.0 for the older parsers; the current models take no temperature."""
+    return 0.0 if any(name in model for name in ("gpt-4", "haiku-4")) else None
+
 
 # Cost cap per run, in USD; the run aborts when it is exceeded. Web search
 # from :online models is not tracked by the library.
@@ -599,8 +608,8 @@ def build_bot(publish: bool, samples: int) -> ForecasterBot:
     llms = {
         "default": _thinker(FORECAST_MODEL, 0.3, 120),
         "researcher": researcher,
-        "parser": GeneralLlm(model=PARSER_MODEL, temperature=0.0, timeout=60, allowed_tries=2),
-        "summarizer": GeneralLlm(model=PARSER_MODEL, temperature=0.0, timeout=60),
+        "parser": GeneralLlm(model=PARSER_MODEL, temperature=_parser_temperature(PARSER_MODEL), timeout=60, allowed_tries=2),
+        "summarizer": GeneralLlm(model=PARSER_MODEL, temperature=_parser_temperature(PARSER_MODEL), timeout=60),
     }
     # ENSEMBLE=0 falls back to the single default model; ENSEMBLE_MODELS
     # overrides the member list. An entry

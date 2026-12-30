@@ -40,6 +40,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -328,6 +329,19 @@ def part_3() -> None:
            page_text.index("Data found in the page's code") < page_text.index("Text"),
            sorted(server5.files)],
           [True, True, True, True, ["f1.html"]])
+    check("3k. a page's visible text: no code, a line per block, cells apart, entities read",
+          ct.visible_text("<!DOCTYPE html><html><head><title>t</title><style>p{}</style><script>var a='<p>no</p>';</script></head>"
+                          "<body><nav><a href='/x'>Home</a></nav><h1>Jobs &amp; openings</h1><svg><text>icon</text></svg>"
+                          "<table><tr><th>Month</th><th>Total</th></tr><tr><td>Oct</td><td>7,523</td></tr></table>"
+                          f"<p>{'word ' * 60}</p></body></html>").split("\n")[:4],
+          ["Home", "Jobs & openings", "Month | Total", "Oct | 7,523"])
+    long_text = "real text " * 40
+    check("3l. a head never closed still shows the body; a page drawn by JavaScript shows its code",
+          [ct.visible_text(f"<html><head><meta charset=x><body><p>{long_text}</p>").startswith("real text"),
+           ct.visible_text("<html><body><div id=root></div><script>" + "x" * 5000 + "</script></body></html>")], [True, ""])
+    started = time.monotonic()
+    ct.visible_text("<div><p>a</p>" * 400_000)
+    check("3m. a 5 MB page is read in seconds", time.monotonic() - started < 20, True)
 
 
 def part_4() -> None:

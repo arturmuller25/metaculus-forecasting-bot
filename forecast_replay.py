@@ -1258,17 +1258,20 @@ def cmd_analyze(args) -> None:
         failed = [a for a in items if a["status"] == "failed"]
         with_usage = [a for a in items if a.get("usage")]
 
+        def is_parser(u: dict) -> bool:
+            return any(name in (u.get("model") or "") for name in ("gpt-4o-mini", "gpt-6-luna"))
+
         def cost_of(a: dict, forecaster: bool) -> float:
             return sum(
                 call_cost(u, price) for u in a.get("usage", [])
-                if ("gpt-4o-mini" not in (u.get("model") or "")) == forecaster
+                if (not is_parser(u)) == forecaster
             )
 
         f_cost = statistics.mean(cost_of(a, True) for a in with_usage) if with_usage else float("nan")
         p_cost = statistics.mean(cost_of(a, False) for a in with_usage) if with_usage else float("nan")
         secs = [a["seconds"] for a in items if a.get("seconds") is not None]
         forecaster_calls = [
-            u for a in items for u in a.get("usage", []) if "gpt-4o-mini" not in (u.get("model") or "")
+            u for a in items for u in a.get("usage", []) if not is_parser(u)
         ]
         tokens = [u.get("completion_tokens") or 0 for u in forecaster_calls]
         thinking = [u.get("reasoning_tokens") or 0 for u in forecaster_calls]

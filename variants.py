@@ -803,5 +803,10 @@ VARIANTS = (
     # before any of our multiple choice outcomes were read for it.
     Variant("mc_power_1.5", MC_POOL, "free", 0.5, MULTIPLE_CHOICE, "2026-12-12", mc_powered(1.5),
             "multiple choice: each option's probability to the power 1.5, renormalized (KCAP2.0)"),
+    # 2026-12-30: on 14 resolved answers of the agent the favorite got 58% and
+    # came true in 50%; 0.8 gained 7 points per question with an interval
+    # from -2 to +18, chosen on those answers, so only later ones count.
+    Variant("mc_power_0.8", MC_POOL, "free", 0.5, MULTIPLE_CHOICE, "2026-12-30", mc_powered(0.8),
+            "multiple choice: each option's probability to the power 0.8, renormalized (flatter)"),
 )
 BY_NAME = {v.name: v for v in VARIANTS}

@@ -69,9 +69,19 @@ assert [t.get("name") for t in bodies[0]["tools"][1:]] == ["fetch_raw"]
 del os.environ["CC_CODE_TOOL_SELFTEST"]
 # A reply without the answer block is repaired once, without tools; past the cost cap the tools go.
 out, bodies, stats = drive(reply(said("no block")), reply(said("Probability: 12%")))
-assert out.endswith("Probability: 12%") and stats["repaired"] and "tools" not in bodies[1]
+assert out.endswith("Probability: 12%") and stats["repaired"] and bodies[1]["tool_choice"] == "none"
 out, bodies, _ = drive(reply(call, cost=G.COST_CAP), reply(said("Probability: 9%")))
-assert out.endswith("9%") and "tools" not in bodies[1]
+assert out.endswith("9%") and bodies[1]["tool_choice"] == "none"
+# What the cache needs: every request starts like the one before it (the same tools, also when none may be used, the
+# instructions as the first message, the history only added to) and carries one session id.
+look = {"type": "web_search_call", "status": "completed", "action": {"type": "search", "query": "x"}}
+out, bodies, stats = drive(*[reply(look, call) for _ in range(G.MAX_ROUNDS - 2)], reply(said("Probability: 9%")))
+assert len(bodies) == G.MAX_ROUNDS - 1 and [b.get("tool_choice") for b in bodies] == [None] * (G.MAX_ROUNDS - 2) + ["none"]
+assert all(b["tools"] == bodies[0]["tools"] and "instructions" not in b for b in bodies)
+assert len({b["session_id"] for b in bodies}) == 1 and bodies[0]["session_id"] != drive(reply(said("Probability: 5%")))[1][0]["session_id"]
+assert bodies[0]["input"][0]["role"] == "developer" and "expert forecaster" in bodies[0]["input"][0]["content"][0]["text"]
+assert all(b["input"][:len(a["input"])] == a["input"] for a, b in zip(bodies, bodies[1:]))
+assert stats["usage_by_request"] == [[10, 0, 5]] * len(bodies)
 assert drive(reply(said("no")), reply(said("no")))[0] == "RuntimeError"
 # A key near its limit is kept for the other calls; one that cannot be read does not stop the agent.
 out, bodies, _ = drive(reply(said("Probability: 5%")), left=G.KEY_FLOOR - 1)

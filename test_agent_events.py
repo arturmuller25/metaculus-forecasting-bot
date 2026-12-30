@@ -105,6 +105,56 @@ asyncio.run(dated._request(client, [], [], {"requests": 0, "stop_reasons": []}, 
 check("12. the next forecast reads the new date", "2026-12-23" not in sent[2]["system"])
 check("13. Opus 5.6 has a list price", "claude-opus-5-6" in af.PRICES)
 
+# The code sandbox of one forecast stays the same over its requests; a new
+# forecast gets its own; an expired one is replaced once, any other error rises.
+import anthropic  # noqa: E402
+import httpx  # noqa: E402
+
+
+def refusal(message):
+    response = httpx.Response(400, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+    return anthropic.BadRequestError(message, response=response, body=None)
+
+
+class _Boxed(_Stream):
+    async def get_final_message(self):
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return SimpleNamespace(stop_reason="end_turn", content=[], usage=None, container=reply and SimpleNamespace(id=reply))
+
+
+client = SimpleNamespace(messages=SimpleNamespace(stream=lambda **kw: _Boxed(kw)))
+boxed = af.AgentForecaster(model="claude-opus-5-6", effort="xhigh")
+boxed._add_usage = lambda *_: None
+
+
+def requests(n):
+    live, s = {}, {"requests": 0, "stop_reasons": []}
+    del sent[:]
+    for _ in range(n):
+        asyncio.run(boxed._request(client, [], [], s, live))
+    return [kw.get("container") for kw in sent], s
+
+
+replies = ["c1", None, "c1"]
+got = requests(3)[0]
+check("14. later requests keep the sandbox, also after a reply without one", got == [None, "c1", "c1"], str(got))
+replies = ["c2"]
+check("15. the next forecast starts in a sandbox of its own", requests(1)[0] == [None])
+replies = ["c1", refusal("Container c1 has expired"), "c3", "c3"]
+got, s = requests(3)
+check("16. an expired sandbox: the same request once more without it", got == [None, "c1", None, "c3"] and s["container_lost"], str(got))
+replies = ["c1", refusal("messages: roles must alternate")]
+try:
+    requests(2)
+    check("17. any other refusal is raised", False)
+except anthropic.BadRequestError:
+    check("17. any other refusal is raised", len(sent) == 2)
+text = boxed.system.format(today="d", searches=6, fetches=6, minutes=8)
+check("18. the instructions name the format of a search inside code",
+      'await web_search({"query": q})' in text and "json.loads" in text and "{{" not in text)
+
 os.environ["AGENT_EVENTS_DIR"] = ""
 s3 = {"question": "q"}
 agent._keep_events({"blocks": BLOCKS}, s3)
