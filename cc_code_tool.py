@@ -172,8 +172,10 @@ MIN_VISIBLE_CHARS = 200  # an HTML page with less visible text is shown as its c
 MAX_VISIBLE_INPUT = 1_500_000  # characters of a page read for its visible text
 FETCH_USER_AGENT = "Mozilla/5.0 (compatible; forecast-data-fetch/0.2)"
 # Never fetched: the bot may not read Metaculus (cc_forecaster denies it to
-# WebFetch too), and names that only make sense on a local network.
-_BLOCKED_DOMAINS = ("metaculus.com",)
+# WebFetch too) or the bots' sites of agent_forecaster.BLOCKED_DOMAINS (the
+# same list, repeated because this file also runs as a program of its own), and
+# names that only make sense on a local network.
+_BLOCKED_DOMAINS = ("metaculus.com", "agenticlearning.ai", "hugo0.com")
 _LOCAL_NAMES = ("localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback")
 _LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa", ".lan", ".intranet", ".corp")
 _TEXT_TYPES = ("text/", "application/json", "application/xml", "application/csv", "application/javascript",
@@ -608,7 +610,7 @@ def vet_url(url: Any) -> tuple[str, str, int, str]:
     if port not in FETCH_PORTS:
         raise FetchRefused(f"Port {port} is not fetched; only {', '.join(map(str, sorted(FETCH_PORTS)))}.")
     if any(host == d or host.endswith("." + d) for d in _BLOCKED_DOMAINS):
-        raise FetchRefused("Metaculus is off limits.")
+        raise FetchRefused("That site is off limits: it shows other forecasters' predictions.")
     if host in _LOCAL_NAMES or host.endswith(_LOCAL_SUFFIXES):
         raise FetchRefused("A local host name is not fetched.")
     path = parts.path or "/"

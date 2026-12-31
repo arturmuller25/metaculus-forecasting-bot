@@ -38,9 +38,8 @@ logger = logging.getLogger(__name__)
 
 URL = "https://openrouter.ai/api/v1/responses"
 KEY_URL = "https://openrouter.ai/api/v1/key"
-# Metaculus, and a competing bot's site that publishes its forecasts (it came
-# up in a test search on 2026-12-23).
-BLOCKED_DOMAINS = [*af.BLOCKED_DOMAINS, "agenticlearning.ai"]
+# Metaculus, and the competing bots' sites that publish their forecasts.
+BLOCKED_DOMAINS = af.BLOCKED_DOMAINS
 MAX_OUTPUT_TOKENS = 32000
 MAX_ROUNDS = 14  # requests per call; the last ones may not use the tools
 # Upstream USD after which no tool may be used and the answer is asked for. The
@@ -76,8 +75,6 @@ _TOOL_TEXT = (
         "fetch_raw opens any public URL, including one you build yourself (an API query, a CSV export, a filtered "
         "data view). ",
     ),
-    ("do not look for other forecasters' predictions or comments on this question.",
-     "do not look for other forecasters' or forecasting bots' predictions or comments on this question, on any site."),
 )
 
 

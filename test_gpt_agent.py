@@ -52,12 +52,14 @@ def drive(*replies, left=100.0):
 # The instructions fit this agent's tools, and Metaculus is blocked in the search.
 text = G.system_text()
 assert not any(w in text for w in ("allow_url", "web_fetch", "code_execution")) and "fetch_raw" in text
+assert "or on the site, repository or report of another forecasting bot" in text
 call = {"type": "function_call", "name": "fetch_raw", "call_id": "c1", "arguments": '{"url": "https://www.metaculus.com/x"}'}
 out, bodies, stats = drive(reply(call), reply(said("Resolution source: x (opened: no, y)\nProbability: 30%\nbye")))
 assert out.endswith("Probability: 30%"), out
 assert bodies[0]["model"] == "openai/gpt-6.3-astra" and bodies[0]["store"] is False
 search = bodies[0]["tools"][0]
-assert search["type"] == "web_search" and "metaculus.com" in search["filters"]["blocked_domains"]
+assert search["type"] == "web_search"
+assert search["filters"]["blocked_domains"] == ["metaculus.com", "agenticlearning.ai", "hugo0.com"]
 assert [t["name"] for t in bodies[0]["tools"][1:]] == ["run_python", "fetch_raw"]
 # The real tool server answered, and refused Metaculus.
 result = bodies[1]["input"][-1]

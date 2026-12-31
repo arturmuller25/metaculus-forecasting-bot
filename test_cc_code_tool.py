@@ -167,8 +167,10 @@ def part_1() -> None:
         "http://metadata.google.internal/": "local host name",
         "http://user:pw@example.com/": "user name or password",
         "http://token@example.com/": "user name or password",
-        "https://www.metaculus.com/questions/1/": "Metaculus",
-        "https://metaculus.com/api/posts/": "Metaculus",
+        "https://www.metaculus.com/questions/1/": "off limits",
+        "https://metaculus.com/api/posts/": "off limits",
+        "https://forecast.agenticlearning.ai/metaculus": "off limits",
+        "https://hugo0.com/oracle/": "off limits",
         "http://example.com:22/": "Port 22",
         "http://example.com:6379/": "Port 6379",
         "http://exa mple.com/": "space",
@@ -404,10 +406,15 @@ def part_5() -> None:
           [True, ["code"], True, True, "-I", "cc_code_tool.py", {}])
     log = server["args"][server["args"].index("--log") + 1]
     check("5c. the server's log is an absolute path under logs/", [os.path.isabs(log), os.path.basename(log)], [True, "cc_code.jsonl"])
-    check("5d. --tools unchanged; both MCP tools allowed; Metaculus still denied to WebFetch",
+    check("5d. --tools unchanged; both MCP tools allowed; Metaculus and the bots' sites denied to WebFetch",
           [args[args.index("--tools") + 1], values_after(args, "--allowedTools"), values_after(args, "--disallowedTools")],
           ["WebSearch,WebFetch", ["WebSearch", "WebFetch", ct.TOOL_FULL_NAME, ct.FETCH_FULL_NAME],
-           ["WebFetch(domain:metaculus.com)", "WebFetch(domain:*.metaculus.com)"]])
+           ["WebFetch(domain:metaculus.com)", "WebFetch(domain:*.metaculus.com)",
+            "WebFetch(domain:agenticlearning.ai)", "WebFetch(domain:*.agenticlearning.ai)",
+            "WebFetch(domain:hugo0.com)", "WebFetch(domain:*.hugo0.com)"]])
+    import agent_forecaster as af
+    check("5d2. one block list on every route, and in the instructions of the search",
+          [list(ct._BLOCKED_DOMAINS), json.dumps(af.BLOCKED_DOMAINS) in cc._SYSTEM_AGENT], [af.BLOCKED_DOMAINS, True])
     env = on._env(True)
     check("5e. the CLI's environment: the baseline switch for MCP servers on, no bot secret",
           [{k: env.get(k) for k in ct.CLI_ENV}, "METACULUS_TOKEN" in env, "CLAUDE_CODE_OAUTH_TOKEN" in env],
@@ -450,6 +457,9 @@ LATER_EDITS = [
      "prefer the source's API or data download. The briefing's block on the resolution sources can list data "
      "found in a page's code (the series behind a chart, a page's embedded data) and the data files it links to: "
      "read that before deciding a page has no numbers, and fetch those links when they matter. Whatever a page"),
+    ('["metaculus.com"] on every call', '["metaculus.com", "agenticlearning.ai", "hugo0.com"] on every call'),
+    ("on metaculus.com or on any copy of its pages.",
+     "on metaculus.com, on any copy of its pages, or on the site, repository or report of another forecasting bot."),
 ]
 
 
