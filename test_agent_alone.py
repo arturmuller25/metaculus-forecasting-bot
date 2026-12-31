@@ -259,7 +259,7 @@ check("1a. log line", len(capture.has("agent alone, agent/claude-opus-5-5@xhigh 
 check("1a. everyone was asked once", (len(calls), OPUS_AGENT in calls, SOL in calls), (3, True, True))
 
 for how in ("error", "timeout", "garbage"):
-    fresh(ALONE)
+    fresh({**ALONE, "AGENT_FALLBACK": "credit"})  # the stand-in for the credit only: these failures reach the pool
     plan["agent"] = how
     b = main.build_bot(False, 1)
     post = {"error": 102, "timeout": 103, "garbage": 104}[how]
@@ -268,6 +268,16 @@ for how in ("error", "timeout", "garbage"):
     check(f"1b. agent {how}: records as before", roles(post), sorted(
         [["member", SONNET_DIRECT, 0.4, "absent"], ["shadow", SOL, 0.7, "absent"], ["member", SOL, 0.7, "absent"]]))
     check(f"1b. agent {how}: no header", any("Published: the forecast" in t for _, _, t in got), False)
+
+for how, post in (("error", 122), ("timeout", 123)):
+    fresh(ALONE)
+    plan["agent"] = how
+    b = main.build_bot(False, 1)
+    got = ask(b, question(post))
+    check(f"1b. agent {how}, default: the Opus agent on Claude Code answers and is published alone", names(got),
+          [(CC_OPUS_AGENT, 0.2)])
+    check(f"1b. agent {how}, default: records", roles(post), sorted(
+        [["member", CC_OPUS_AGENT, 0.2, True], ["benched", SONNET_DIRECT, 0.4, "absent"], ["shadow", SOL, 0.7, "absent"]]))
 
 fresh(ALONE)
 plan["agent"] = "credit"

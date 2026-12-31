@@ -390,7 +390,8 @@ class _ClaudeCodeStandIn:
     """
     A forecaster on the Claude Code CLI (cc_forecaster.py, the bot maker's
     Claude subscription) that answers in place of one on the Anthropic API
-    once the API refuses for credit. It is built at its first call, so a
+    once the API refuses for credit, or for the agent's seat when a call
+    fails (_AgentChain). It is built at its first call, so a
     process whose credit lasts never loads the module, starts the CLI or
     reads its credential, and it is built once: when Claude Code cannot run
     (no CLI or credential, CC_NOT_BEFORE, the run's hold file) every call
@@ -459,15 +460,18 @@ class _AgentChain:
     not answer either (no CLI or credential, its usage limit or hold file,
     the run's deadline, its own time limit, an error), the seat fails as it
     did before the stand-in existed, and the reserve covers it. Any other
-    failure of the API agent is raised as before, and its answers are
-    returned as they came; one of Claude Code names its forecaster
-    (_Answered), which bot._ask_models records and pools.
+    failure of the API agent (an outage, its time limit, a reply without an
+    answer block) sends that question alone to Claude Code, and the API's own
+    error is raised when Claude Code gives nothing either; with
+    AGENT_FALLBACK=credit it is raised at once, as before 2026-12-31. The
+    API's answers are returned as they came; one of Claude Code names its
+    forecaster (_Answered), which bot._ask_models records and pools.
     """
 
-    def __init__(self, agent, stand_in: _ClaudeCodeStandIn) -> None:
+    def __init__(self, agent, stand_in: _ClaudeCodeStandIn, credit_only: bool = False) -> None:
         self.model = agent.model
         self.record_name = agent.record_name
-        self._agent, self._stand_in = agent, stand_in
+        self._agent, self._stand_in, self._credit_only = agent, stand_in, credit_only
 
     async def invoke(self, prompt: str) -> str:
         if anthropic_credit.latched() is None:
@@ -475,9 +479,21 @@ class _AgentChain:
                 return await self._agent.invoke(prompt)
             except Exception as exc:
                 if not anthropic_credit.refused(exc):
-                    raise
+                    return await self._after_failure(prompt, exc)
                 _refused_for_credit(exc, self.record_name, self._stand_in.spec)
         return await self._stand_in.invoke(prompt)
+
+    async def _after_failure(self, prompt: str, exc: Exception) -> str:
+        """The stand-in's answer after a failure not for credit; the API's error when there is none."""
+        if self._credit_only or await self._stand_in._get() is None:
+            raise exc
+        failed = f"{self.record_name} failed ({type(exc).__name__}: {str(exc)[:300]})"
+        logger.warning(f"{failed}; {self._stand_in.spec} on Claude Code answers this question in its place")
+        try:
+            return await self._stand_in.invoke(prompt)
+        except Exception as second:  # noqa: BLE001 - whatever stopped Claude Code, the seat failed for the API's reason
+            logger.warning(f"{self._stand_in.spec} did not answer either ({type(second).__name__}: {str(second)[:300]})")
+            raise exc
 
 
 def _agent_stand_in(agent, members: list[str]):
@@ -516,8 +532,9 @@ def _agent_seat(spec: str, members: list[str], what: str = "agent member"):
     Anthropic credit: without the CLI or its credential there is no agent
     member and the reserve covers the seat. Any other spec is the agent on
     the Anthropic API, which needs ANTHROPIC_API_KEY, with its Claude Code
-    stand-in for when the credit runs out (_AgentChain; AGENT_FALLBACK=0
-    leaves it alone, as before 2026-11-29).
+    stand-in for when the credit runs out or a call fails (_AgentChain;
+    AGENT_FALLBACK=0 leaves it alone, as before 2026-11-29, and
+    AGENT_FALLBACK=credit keeps the stand-in for the credit only).
     """
     if spec.startswith("claudecode-agent/"):
         return next(iter(_claude_code([spec], what)), None)
@@ -528,7 +545,9 @@ def _agent_seat(spec: str, members: list[str], what: str = "agent member"):
     agent = AgentForecaster.from_spec(spec)
     agent.record_name = spec
     stand_in = _agent_stand_in(agent, members)
-    return agent if stand_in is None else _AgentChain(agent, stand_in)
+    if stand_in is None:
+        return agent
+    return _AgentChain(agent, stand_in, (os.getenv("AGENT_FALLBACK") or "").strip().lower() == "credit")
 
 
 def _in_tournament(question, tournament) -> bool:

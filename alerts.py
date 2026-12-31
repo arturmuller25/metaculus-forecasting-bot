@@ -12,6 +12,7 @@ and the coverage check's output, and opens one issue per problem found:
 - the OpenRouter key is out of credit, or below ALERT_KEY_BELOW dollars (default 40);
 - a tournament mode failed on every question it tried in this run;
 - the agentic forecaster failed as a member at least 5 times in this run;
+- the agent's API failed at least 3 times in this run and Claude Code answered in its place;
 - the Claude Code forecasters reached the Claude subscription's usage limit;
 - the Claude Code CLI rejected its credential (a revoked or invalid token);
 - questions closed without a forecast (coverage_check.py).
@@ -45,6 +46,10 @@ PREFIX = "Bot alert: "
 SECTION = re.compile(r"Mode\s+: (\w+)")
 RESULT = re.compile(r"Questions forecast: (\d+)\. Failures: (\d+)\.")
 FAILED = re.compile(r"Failed or unparsable model answers this run: (.+)")
+# main._AgentChain logs this when the agent's API call fails for a reason other
+# than credit and the question goes to Claude Code: the answer that follows
+# keeps the failure out of the FAILED line above.
+STAND_IN = re.compile(r"\| WARNING \| agent/\S+ failed \((.*)")
 # Warnings only, so the phrase inside a logged research text does not count.
 # bot.run_claude_code_shadows and cc_forecaster.py log the first form; a
 # Claude Code forecaster failing as a member logs the exception's name.
@@ -123,6 +128,20 @@ def find_alerts(run: list[str], coverage: list[str], key_remaining: float | None
             f"The agentic forecaster failed as a member {agent} times in this run for a reason other than credit "
             "(rate limit, time limit, API error). The reserve model took its seat on those questions.\n\n"
             "Read the run's log for the agent's error lines. Close this issue once it answers again.",
+        ))
+
+    # Three, because one numeric question alone makes two (the agent's two runs).
+    replaced = [m.group(1) for m in map(STAND_IN.search, run) if m]
+    if len(replaced) >= 3 and not credit:
+        alerts.append((
+            "The agent's API is failing",
+            f"The Anthropic API failed the agentic forecaster {len(replaced)} times in this run for a reason other than "
+            "credit, and those questions went to the same agent on Claude Code, on the Claude subscription "
+            "(AGENT_FALLBACK).\n\n"
+            f"Last error: {replaced[-1].split('; claudecode')[0][:300]}\n\n"
+            "While it lasts, the questions draw on the subscription's usage limits. If the error does not pass by itself "
+            "(a revoked key, a spending limit, a retired model), fix the key or the model. Close this issue once the "
+            "API answers again.",
         ))
 
     limit = [line for line in run if CC_LIMIT.search(line)]

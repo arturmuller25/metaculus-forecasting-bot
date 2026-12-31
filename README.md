@@ -182,7 +182,9 @@ seats now go to Claude Code when the Anthropic API refuses a call for credit
 - the agent's seat (`AGENT_FALLBACK`): the agent on Claude Code,
   `claudecode-agent/<model>@<effort>` with the API agent's model and effort
   unless `AGENT_FALLBACK_SPEC` names another, with
-  `AGENT_FALLBACK_TIME_LIMIT` seconds per question;
+  `AGENT_FALLBACK_TIME_LIMIT` seconds per question. It also answers any
+  single question on which the API agent fails for another reason (an
+  outage, its time limit, a reply without an answer block);
 - in `--claude-only` runs, each Claude member (`CLAUDE_ONLY_FALLBACK`): the
   same model as `claudecode/<model>@<REASONING_EFFORT>`, with
   `CC_MEMBER_TIME_LIMIT` seconds. Those runs still never call OpenRouter or
@@ -302,7 +304,7 @@ All optional; defaults live in `main.py`. See `.env.example`.
 | `AGENT_TWICE` | off | `1` (with `AGENT_ALONE`) asks the agent a second, independent time on numeric and discrete questions; when both runs are Opus agents that answered, their CDFs are combined like two members (for two, their average, whose log score is never below the mean of the two runs' scores) and the second is recorded as `<agent>#2`; a second run that fails leaves the first published alone. Measured: two runs pooled minus one, +1.27 per numeric question [+0.40; +2.1] on 39 |
 | `BINARY_BASE_RATE_AB` | `1` | the base-rate lines of the binary prompt: `1` gives odd post ids the counted lines (the reference class as "N of D", with our own tournaments' rates where nothing can be counted: 36% Yes overall, "by date X" 38%, thresholds 44%; no "overconfident" warning) and even ones the old lines ("overconfident ... only about 35% ... resolve Yes"), so the tournament measures the change (`bot.binary_base_rate_arm`); `all` counted everywhere, `0` the old line everywhere |
 | `PROMPT_V3_AB` | `1` | the v3 prompt lines (`bot.prompt_v3_arm`), put just before the final-answer line: a map of primary-record APIs (SEC, FRED and ALFRED, Federal Register, CourtListener, Treasury) and the exact series on every type, the deadline check on binaries, and building a numeric outcome from its parts with explicit tails; `1` gives them to posts whose id has its second bit set, independent of the parity the other A/Bs use, `all` to every question, `0` to none; the old arm is the prompt as before, byte for byte |
-| `AGENT_FALLBACK` | on | when the Anthropic API refuses the agent member for credit, the agent on the Claude Code CLI answers in its seat, and later questions of the process go to it directly; `0` leaves the API agent alone (the reserve covers it) |
+| `AGENT_FALLBACK` | on | when the Anthropic API refuses the agent member for credit, the agent on the Claude Code CLI answers in its seat, and later questions of the process go to it directly; any other failure of the agent sends that one question to it; `credit` keeps it for the credit only, `0` leaves the API agent alone (the reserve covers it) |
 | `AGENT_FALLBACK_SPEC` | `claudecode-agent/<model>@<effort>` of the API agent | which Claude Code forecaster stands in for the agent: `claudecode-agent/...` or `claudecode/...` |
 | `AGENT_FALLBACK_TIME_LIMIT` | `420` | seconds the stand-in has for one question, the wait for a CLI slot included, before the reserve covers the seat; its CLI call is stopped 10 seconds earlier, and every call still ends before `RUN_DEADLINE_S` |
 | `CLAUDE_CODE_OAUTH_TOKEN` | none | GitHub Actions secret: the token of a Claude subscription (`claude setup-token`) for the `claudecode/` and `claudecode-agent/` forecasters; with it the workflow installs the Claude Code CLI |

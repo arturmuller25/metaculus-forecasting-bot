@@ -168,9 +168,10 @@ jobs:
           # Results release days to come, e.g. "NVDA:2027-02-25,AAPL:2027-01-29"
           # (market_baseline.EARNINGS_DAYS; the window holding one is widened).
           MARKET_EARNINGS_DAYS: ${{ vars.MARKET_EARNINGS_DAYS }}
-          # When the Anthropic API refuses the agent for credit, the agent on
-          # Claude Code takes its seat ("0" turns it off; empty spec: the
-          # same model and effort as claudecode-agent/; empty limit: 420).
+          # When the Anthropic API refuses the agent for credit, or a call of
+          # it fails, the agent on Claude Code takes its seat ("0" turns it
+          # off, "credit" keeps it for the credit; empty spec: the same model
+          # and effort as claudecode-agent/; empty limit: 420).
           AGENT_FALLBACK: ${{ vars.AGENT_FALLBACK }}
           AGENT_FALLBACK_SPEC: ${{ vars.AGENT_FALLBACK_SPEC }}
           AGENT_FALLBACK_TIME_LIMIT: ${{ vars.AGENT_FALLBACK_TIME_LIMIT }}

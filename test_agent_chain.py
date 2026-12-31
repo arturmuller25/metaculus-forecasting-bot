@@ -204,7 +204,8 @@ def scenario(code_dir: str) -> None:
     claude_only = dict(main.CLAUDE_ONLY)
     cases = {
         "production, the agent answers": ({**PRODUCTION, **KEY}, {}),
-        "production, the agent fails (not for credit)": ({**PRODUCTION, **KEY}, {"agent": "error"}),
+        "production, the agent fails (not for credit), AGENT_FALLBACK=credit": (
+            {**PRODUCTION, **KEY, "AGENT_FALLBACK": "credit"}, {"agent": "error"}),
         "production, the agent refused for credit, AGENT_FALLBACK=0": (
             {**PRODUCTION, **KEY, "AGENT_FALLBACK": "0"}, {"agent": "credit"}),
         "production, no Anthropic key": (dict(PRODUCTION), {}),
@@ -613,24 +614,57 @@ async def part_3() -> None:
 
 
 async def part_4() -> None:
-    print("\n4. Other failures and settings: as before")
-    fresh({**PRODUCTION, **KEY})
-    mod = fake_cc()
+    print("\n4. Other failures and settings")
+    asked = []
 
     async def overloaded(self, prompt):
+        asked.append(prompt)
         raise RuntimeError("overloaded_error")
 
-    saved = agent_forecaster.AgentForecaster.invoke
-    agent_forecaster.AgentForecaster.invoke = overloaded
-    try:
-        b = with_fakes(main.build_bot(False, 1))
-        answers = await b._ask_models(question(661), "prompt 661", parse)
-    finally:
-        agent_forecaster.AgentForecaster.invoke = saved
-    check("4. a failure not for credit: raised as before, reserve joins",
-          [[n for n, _, _ in answers], len(capture.take(f"{API_AGENT} (member) failed: RuntimeError: overloaded_error"))],
-          [[SONNET, SOL], 1])
+    async def failing(posts, env=None, **cc) -> tuple:
+        """The pools of these questions while every call of the API agent fails with an error not for credit."""
+        fresh({**PRODUCTION, **KEY, **(env or {})})
+        mod = fake_cc(**cc)
+        asked.clear()
+        saved = agent_forecaster.AgentForecaster.invoke
+        agent_forecaster.AgentForecaster.invoke = overloaded
+        try:
+            b = with_fakes(main.build_bot(False, 1))
+            pools = [[n for n, _, _ in await b._ask_models(question(p), f"prompt {p}", parse)] for p in posts]
+        finally:
+            agent_forecaster.AgentForecaster.invoke = saved
+        return pools, mod
+
+    failed = f"{API_AGENT} (member) failed: RuntimeError: overloaded_error"
+    pools, mod = await failing([661], {"AGENT_FALLBACK": "credit"})
+    check("4. AGENT_FALLBACK=credit, a failure not for credit: raised at once, reserve joins",
+          [pools, len(capture.take(failed))], [[[SONNET, SOL]], 1])
     check("4. no latch and Claude Code untouched", [anthropic_credit.latched(), mod.s["available"], mod.s["built"]], [None, 0, []])
+
+    pools, mod = await failing([662, 663])
+    check("4. a failure not for credit: Claude Code answers, question by question", pools, [[SONNET, CC_SONNET_AGENT]] * 2)
+    check("4. nothing latched, the API asked again for the second question",
+          [anthropic_credit.latched(), asked, len(mod.s["calls"]), mod.s["built"]],
+          [None, ["prompt 662", "prompt 663"], 2, [CC_SONNET_AGENT]])
+    check("4. records name who answered", records(), rows([
+        [p, "member", m, f, s] for p in (662, 663)
+        for m, f, s in ((SONNET, 0.4, "absent"), (CC_SONNET_AGENT, 0.3, False))]
+        + [[p, "shadow", SOL, 0.6, "absent"] for p in (662, 663)]))
+    check("4. one warning per question with the API's error, no failed member, no alert",
+          [len(capture.take(f"{API_AGENT} failed (RuntimeError: overloaded_error)", "WARNING")), len(capture.take(failed)),
+           [title for title, _ in alerts.find_alerts(capture.lines(), [], None, 40)]], [2, 0, []])
+
+    pools, mod = await failing([665, 666, 667])
+    found = alerts.find_alerts(capture.lines(), [], None, 40)
+    check("4. three failures in a run: one alert of its own, with the API's error",
+          [[title for title, _ in found], "RuntimeError: overloaded_error)" in found[0][1], pools],
+          [["The agent's API is failing"], True, [[SONNET, CC_SONNET_AGENT]] * 3])
+
+    for how, why in ((dict(how="limit"), "its usage limit"), (dict(how="skipped"), "the run's deadline"),
+                     (dict(available=(False, "no credential")), "no credential")):
+        pools, mod = await failing([664], **how)
+        check(f"4. neither answers ({why}): the API's own error, reserve joins",
+              [pools, len(capture.take(failed)), anthropic_credit.latched()], [[[SONNET, SOL]], 1, None])
 
     fresh({**PRODUCTION, **KEY, "AGENT_FALLBACK": "0"})
     b = main.build_bot(False, 1)
