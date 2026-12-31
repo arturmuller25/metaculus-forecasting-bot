@@ -49,6 +49,17 @@ agent alone where it was published alone.
   open_tail_2pct       at least 2% of the mass beyond each open bound (nostreambot)
   stretch_1.5_cap10    the binary forecast times 1.5 in log-odds, not past 10% or 90% (Pirohuni)
 
+The base. A variant that adds one step to the forecast, or changes who
+answers, is built on what production publishes now, the titulars given to the
+board (CURRENT, publishing): widened 1.05 and times 1.1 in log-odds since
+2026-12-09. Until 2026-12-30 it was built on the pool of November (1.15 and
+1.0) while the titular it was compared with had the new width, so its row
+mixed the idea with the width: narrow_market_0.69 looked weaker than it is and
+core_0.9_w0.5 stronger. Variants that set the width or the stretch themselves
+(widen_*, one_pass, extremize_*, stretch_1.5_cap10, shrink_0.85) replace that
+step and start from the pool. `today` stays the pool of November: it is what
+production published then, and the assembly proof needs it.
+
 The math is production's own: live_score.pooled_values (the pool as
 published), forecast_replay.published_cdf (the numeric CDF, with the knobs
 for widening, the passes and weights), bot._logodds_mean and
@@ -64,8 +75,10 @@ Unavailable with the reason; the board counts those apart.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
+from typing import Awaitable, Callable, Iterator, Mapping
 
 import live_score as ls
 
@@ -180,19 +193,79 @@ def _points(forecasts) -> list[list[tuple[float, float]]]:
     return [Floored([tuple(p) for p in f], floor_of(f)) for f in forecasts]
 
 
+# What production publishes now, per question group: the titulars in the order
+# they were promoted (publishing sets it, from the board's --titular). Empty:
+# today's pool, as until 2026-11-29.
+CURRENT: dict[str, tuple[str, ...]] = {}
+# While a titular is being built, the ones promoted before it: a promoted
+# variant that is itself a step on the forecast stands on those.
+_BELOW: ContextVar[tuple[str, ...] | None] = ContextVar("below", default=None)
+# Titulars about who answers, not about what is done to the answer: they have
+# no part in the forecast of other members.
+_WHO_ANSWERS = frozenset({"agent_alone", "agent_alone_numeric", "sonnet_alone", "agent_weight_2", "binary_conditional",
+                          "members_pool"})
+
+
+@contextmanager
+def publishing(chains: Mapping[str, tuple[str, ...]]) -> Iterator[None]:
+    """The titulars of each group while the block runs."""
+    kept = dict(CURRENT)
+    CURRENT.clear()
+    CURRENT.update(chains)
+    try:
+        yield
+    finally:
+        CURRENT.clear()
+        CURRENT.update(kept)
+
+
+def _titulars(case: Case) -> tuple[str, ...]:
+    below = _BELOW.get()
+    return tuple(CURRENT.get(case.group, ())) if below is None else below
+
+
+async def _on(variant: "Variant", case: Case, below: tuple[str, ...]) -> list[float]:
+    token = _BELOW.set(below)
+    try:
+        return await variant.build(case)
+    finally:
+        _BELOW.reset(token)
+
+
+async def build(variant: "Variant", case: Case) -> list[float]:
+    """The variant's forecast on this question: over every titular when it is a challenger, over the earlier ones when it is one."""
+    chain = tuple(CURRENT.get(case.group, ()))
+    return await _on(variant, case, chain[: chain.index(variant.name)] if variant.name in chain else chain)
+
+
+async def current(case: Case) -> list[float]:
+    """The forecast production publishes now from this question's records."""
+    chain = _titulars(case)
+    return await (_on(BY_NAME[chain[-1]], case, chain[:-1]) if chain else today(case))
+
+
 async def _pool(case: Case, forecasts: list) -> list[float]:
-    """Production's pool of these forecasts on this question (one forecast: production's one-member path)."""
-    return await ls.pooled_values(forecasts, case.row, case.question, case.integer)
+    """What production would publish from these forecasts: their pool, with the steps it applies now (width, stretch)."""
+    token = _BELOW.set(tuple(n for n in _titulars(case) if n not in _WHO_ANSWERS))
+    try:
+        return await current(replace(case, members={str(k): f for k, f in enumerate(forecasts)}, benched={}))
+    finally:
+        _BELOW.reset(token)
+
+
+def _width(case: Case) -> float:
+    """The widening of member CDFs in production now."""
+    return next((float(n[6:]) for n in reversed(_titulars(case)) if n.startswith("widen_")), 1.15)
 
 
 async def today(case: Case) -> list[float]:
     # The member records are the published forecast's: the pool before
     # AGENT_ALONE, and the agent alone on the questions it was published alone.
-    return await _pool(case, list(case.members.values()))
+    return await ls.pooled_values(list(case.members.values()), case.row, case.question, case.integer)
 
 
 async def _answered_pool(case: Case) -> list[float]:
-    """The pool of every member that answered: today's pool before AGENT_ALONE."""
+    """The pool of every member that answered: the published one before AGENT_ALONE."""
     return await _pool(case, list(answered(case).values()))
 
 
@@ -292,7 +365,8 @@ async def agent_weight_2(case: Case) -> list[float]:
     # with the agent counted twice would be the agent alone; the measure B1
     # used the weighted pointwise mean of the CDFs.
     cdf = await fr.published_cdf(
-        _points(everyone[m] for m in models), case.question, integer=case.integer, weights=weights
+        _points(everyone[m] for m in models), case.question, integer=case.integer, weights=weights,
+        widen=_width(case), one_pass=_one_pass_then(case),
     )
     return [float(x) for x in cdf]
 
@@ -341,8 +415,9 @@ async def narrow_market(case: Case) -> list[float]:
     import forecast_replay as fr
 
     if not is_market_other(case.row.get("title", "")):
-        return await today(case)
-    cdf = await fr.published_cdf(_points(case.members.values()), case.question, integer=case.integer, widen=0.69)
+        return await current(case)
+    cdf = await fr.published_cdf(_points(case.members.values()), case.question, integer=case.integer, widen=0.69,
+                                 one_pass=_one_pass_then(case))
     return [float(x) for x in cdf]
 
 
@@ -411,9 +486,9 @@ def is_politics(title: str) -> bool:
 async def politics_platt(case: Case) -> list[float]:
     from calibration import apply_platt
 
-    _, p = await today(case)
     if not is_politics(case.row.get("title", "")):
-        return [1 - p, p]
+        return await current(case)
+    _, p = await today(case)
     q = apply_platt(p, 1.2, -0.2)
     return [1 - q, q]
 
@@ -507,7 +582,7 @@ async def volatility_width(case: Case, mixture: bool = False) -> list[float]:
 
     symbol = stock_symbol(case.row.get("title", ""))
     if symbol is None:
-        return await today(case)
+        return await current(case)
     as_of = datetime.fromtimestamp(case.row["published_at"], timezone.utc).date() - timedelta(days=1)
     try:
         bars = mb._upto(mb.yahoo_bars(symbol), as_of)
@@ -521,7 +596,7 @@ async def volatility_width(case: Case, mixture: bool = False) -> list[float]:
     h = mb._trading_days(as_of, target_day(case))  # NYSE trading days
     if h < 1:
         raise Unavailable("target day not after the forecast")
-    m = _median_of(await today(case), case.question)
+    m = _median_of(await current(case), case.question)
     z = NormalDist()
     s = sigma * math.sqrt(h)
     if mixture:
@@ -545,7 +620,7 @@ async def lognormal_mix(case: Case) -> list[float]:
 async def market_anchor(case: Case) -> list[float]:
     import market_anchor as ma
 
-    _, p = await today(case)
+    _, p = await current(case)
     try:
         q = ma.anchored(case.row["post_id"], case.row["published_at"], case.row.get("title", ""), p)
     except ma.NoSearch as why:
@@ -565,7 +640,7 @@ async def implied_vol_width(case: Case) -> list[float]:
     import market_baseline as mb
 
     if stock_symbol(case.row.get("title", "")) is None:
-        return await today(case)
+        return await current(case)
     record = case.data.get(implied_vol.MODEL) or {}
     iv = record.get("iv")
     if not iv or iv <= 0:
@@ -575,7 +650,7 @@ async def implied_vol_width(case: Case) -> list[float]:
     if days < 1:
         raise Unavailable("target day not after the forecast")
     width = float(iv) * math.sqrt(days / 365)
-    m = _median_of(await today(case), case.question)
+    m = _median_of(await current(case), case.question)
     z = NormalDist()
     pts = [(p / 100, m * math.exp(z.inv_cdf(p / 100) * width)) for p in mb.PERCENTILES]
     cdf = await fr.published_cdf([pts], case.question, integer=case.integer, widen=1.0)
@@ -628,7 +703,7 @@ def narrowed_core(cdf: list[float], k: float, w: float, open_lower: bool, open_u
 def core_tail(k: float, w: float) -> Callable[[Case], Awaitable[list[float]]]:
     async def build(case: Case) -> list[float]:
         q = case.question
-        return narrowed_core(await today(case), k, w, getattr(q, "open_lower_bound", True),
+        return narrowed_core(await current(case), k, w, getattr(q, "open_lower_bound", True),
                              getattr(q, "open_upper_bound", True))
 
     return build
@@ -642,7 +717,7 @@ def clipped(edge: float) -> Callable[[Case], Awaitable[list[float]]]:
     """
 
     async def build(case: Case) -> list[float]:
-        _, p = await today(case)
+        _, p = await current(case)
         q = min(max(p, edge), 1 - edge)
         return [1 - q, q]
 
@@ -678,7 +753,7 @@ def open_tail_floor(cdf: list[float], m: float, open_lower: bool, open_upper: bo
 def open_tail(m: float) -> Callable[[Case], Awaitable[list[float]]]:
     async def build(case: Case) -> list[float]:
         q = case.question
-        return open_tail_floor(await today(case), m, getattr(q, "open_lower_bound", True),
+        return open_tail_floor(await current(case), m, getattr(q, "open_lower_bound", True),
                                getattr(q, "open_upper_bound", True))
 
     return build
@@ -723,7 +798,7 @@ def mc_powered(k: float) -> Callable[[Case], Awaitable[list[float]]]:
     """
 
     async def build(case: Case) -> list[float]:
-        return powered(await today(case), k)
+        return powered(await current(case), k)
 
     return build
 
@@ -767,7 +842,7 @@ VARIANTS = (
     Variant("binary_conditional", BOLDNESS, "free", 1.0, BINARY, "2026-11-21", binary_conditional,
             "P5: the agent alone when it opened the source and agrees on the side"),
     Variant("narrow_market_0.69", WIDTH, "free", 0.5, NUMERIC, "2026-12-03", narrow_market,
-            "crypto, commodity, FX, bond and retail-price questions (not stocks or indices) widened 0.69, not 1.15"),
+            "crypto, commodity, FX, bond and retail-price questions (not stocks or indices) widened 0.69"),
     Variant("volatility_width", WIDTH, "free", 0.5, NUMERIC, "2026-12-03", volatility_width,
             "the close of one stock, ETF or index: our median, lognormal width from the EWMA volatility of the eve"),
     # Idea 10 of the open-code review (KCAP2.0, design only): fixed from its
@@ -792,13 +867,13 @@ VARIANTS = (
             "the published CDF narrowed by 0.9 around its median, mixed half and half with itself"),
     # GJP (G4): one forecaster's single forecast gains from shrinking, not stretching.
     Variant("shrink_0.85", BOLDNESS, "free", 0.5, BINARY, "2026-12-04", extremized(0.85),
-            "the binary forecast times 0.85 in log-odds (toward 50%)"),
+            "the binary pool times 0.85 in log-odds (toward 50%)"),
     Variant("clip_0.05", BOLDNESS, "free", 0.5, BINARY, "2026-12-04", clipped(0.05),
             "the binary forecast kept between 5% and 95%"),
     Variant("open_tail_2pct", WIDTH, "free", 0.5, NUMERIC, "2026-12-04", open_tail(0.02),
             "at least 2% of the mass beyond each open bound (nostreambot)"),
     Variant("stretch_1.5_cap10", BOLDNESS, "free", 0.5, BINARY, "2026-12-04", stretched_capped(1.5, 0.10),
-            "the binary forecast times 1.5 in log-odds, not stretched past 10% or 90% (Pirohuni)"),
+            "the binary pool times 1.5 in log-odds, not stretched past 10% or 90% (Pirohuni)"),
     # 2026-12-12 review of open code: KCAP2.0 sharpens multiple choice; fixed
     # before any of our multiple choice outcomes were read for it.
     Variant("mc_power_1.5", MC_POOL, "free", 0.5, MULTIPLE_CHOICE, "2026-12-12", mc_powered(1.5),

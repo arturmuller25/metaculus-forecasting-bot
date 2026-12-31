@@ -327,6 +327,65 @@ def test_b2_guards():
         assert unavailable(b2(c)) == "the agent is not a member"
 
 
+def test_challengers_stand_on_what_is_published_now():
+    """2026-12-30: a step added to the forecast, or a change of who answers, is read over the titular, not over November's pool."""
+    pts = [tuple(x) for x in percentiles(42, 6)]
+    chains = {NUM: ("one_pass", "widen_1.05"), "binary": ("extremize_1.1",)}
+
+    def cdf(c, widen):
+        return [float(x) for x in run(fr.published_cdf([pts], c.question, integer=c.integer, widen=widen))]
+
+    def made(name, c):
+        return run(vs.build(vs.BY_NAME[name], c))
+
+    plain = case_of(post(60, "numeric", "42.0", "2026-12-11", T0, title="How many seats will the party win?"),
+                    {AGENT: percentiles(42, 6)})
+    gold = case_of(post(61, "numeric", "42.0", "2026-12-11", T0, title="What will be the closing price of gold futures?"),
+                   {AGENT: percentiles(42, 6)})
+    untouched = ("narrow_market_0.69", "volatility_width", "lognormal_mix_1.85", "implied_vol_width")
+    before = {name: made(name, plain) for name in untouched}
+    assert all(v == cdf(plain, 1.15) for v in before.values())  # no titular given: the pool of November
+    with vs.publishing(chains):
+        published = made("widen_1.05", plain)
+        assert published == cdf(plain, 1.05) != cdf(plain, 1.15)
+        for name in untouched + ("agent_alone", "agent_alone_numeric"):
+            assert made(name, plain) == published, name
+        assert made("narrow_market_0.69", gold) == cdf(gold, 0.69)
+        assert made("core_0.9_w0.5", plain) == vs.narrowed_core(published, 0.9, 0.5, True, True)
+        assert made("open_tail_2pct", plain) == vs.open_tail_floor(published, 0.02, True, True)
+        # The proof still rebuilds what was published before the promotions, and the widths are their own.
+        assert made("today", plain) == cdf(plain, 1.15) and made("widen_1.00", plain) == cdf(plain, 1.0)
+        two = case_of(post(62, "binary", "yes", "2026-12-11", T0, title="Will the bridge open?"), {SON: 0.6, AGENT: 0.8})
+        pool = bot._logodds_mean([0.6, 0.8])
+        for name, want in (("extremize_1.1", 1.1 * logit(pool)), ("clip_0.05", 1.1 * logit(pool)),
+                           ("politics_platt", 1.1 * logit(pool)), ("agent_alone", 1.1 * logit(0.8)),
+                           ("sonnet_alone", 1.1 * logit(0.6)), ("extremize_1.2", 1.2 * logit(pool)),
+                           ("agent_weight_2", 1.1 * (logit(0.6) + 2 * logit(0.8)) / 3), ("today", logit(pool))):
+            assert abs(logit(made(name, two)[1]) - want) < 1e-9, name
+    assert not vs.CURRENT and {name: made(name, plain) for name in untouched} == before
+    # A promoted step stands on the titulars before it, once, and its challengers stand on it.
+    with vs.publishing({NUM: ("widen_1.05", "core_0.9_w0.5")}):
+        core = vs.narrowed_core(cdf(plain, 1.05), 0.9, 0.5, True, True)
+        assert made("core_0.9_w0.5", plain) == core == made("narrow_market_0.69", plain)
+    # A titular about who answers says nothing about the other members' own forecast.
+    with vs.publishing({"binary": ("agent_weight_2",)}):
+        assert abs(made("sonnet_alone", two)[1] - 0.6) < 1e-12
+
+
+def test_a_replaced_titular_is_no_challenger():
+    titular = sb.parse_titular(["one_pass@2026-11-30", "widen_1.05:numeric+discrete@2026-12-09"])
+    assert sb.vs_chain(titular, NUM) == ("one_pass", "widen_1.05") and sb.vs_chain(titular, "binary") == ()
+    assert sb.vs_chain({NUM: ("one_pass", 0.0)}, NUM) == ("one_pass",)
+    names = {v.name for v, g, _, _ in sb.challenges(vs.VARIANTS, titular) if g == NUM}
+    assert "one_pass" not in names and "widen_1.05" not in names and "widen_1.00" in names
+
+
+def test_a_variant_that_never_acts_says_so():
+    chosen = tuple(vs.Variant(n, m, "free", 0.5, ("binary",), "2026-11-15", None, n) for n, m in (("a", "x"), ("b", "y")))
+    rows = {r["variant"]: r for r in sb.board(fake_items({"a": [0.0] * 30, "b": [1.0, 0.8] * 15}, T0), (vs.TODAY,) + chosen, {}, OK)}
+    assert rows["a"]["verdict"] == "no question changed" and rows["b"]["verdict"] == "promote"
+
+
 def test_unavailable():
     c = case_of(post(8, "binary", "yes", "2026-11-22", T0), {SON: 0.6, SOL: 0.7})
     for build in (vs.agent_alone, vs.agent_weight_2, vs.binary_conditional):

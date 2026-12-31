@@ -16,9 +16,8 @@ The titular is what production publishes, per question group: `today`
 everywhere by default; `NAME@DATE` says production publishes the variant
 NAME on every group it changes since DATE, and `NAME:GROUP,...@DATE` only on
 those groups (binary, multiple_choice, numeric+discrete). --titular repeats,
-one variant per group: a variant here is a whole forecast, so two promoted
-variants of one group cannot be published together until variants.py has
-their combination.
+one variant per group and date: a later one replaces the earlier on that
+group, and the challengers are built on the latest (variants.py, "The base").
 
 Writes <out>/board.md (the tables, also printed) and <out>/board.json (every
 question's scores and the rows of the tables, strict JSON: no NaN).
@@ -287,7 +286,7 @@ async def score_case(case: vs.Case, chosen: tuple[vs.Variant, ...]) -> dict:
         if case.group not in v.groups:
             continue
         try:
-            values = await v.build(case)
+            values = await vs.build(v, case)
             item["scores"][v.name] = ls.log_score(values, case.row, case.question)
             item["values"][v.name] = values
         except vs.Unavailable as why:
@@ -317,6 +316,12 @@ class Titular(dict):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.chain: dict[str, list[tuple[str, float]]] = {}
+
+
+def vs_chain(titular: Titular, group: str) -> tuple[str, ...]:
+    """The names of the group's titulars, in the order they were promoted."""
+    chain = getattr(titular, "chain", {}).get(group)
+    return tuple(name for name, _ in chain) if chain else ((titular[group][0],) if group in titular else ())
 
 
 def titular_of(titular: Titular, group: str) -> tuple[str, float | None]:
@@ -393,7 +398,8 @@ def challenges(chosen: tuple[vs.Variant, ...], titular: Titular) -> list[tuple[v
     every group each variant changes, its own titular group aside. A
     challenger reads from its own clean_since or the titular's, whichever is
     later: only the questions that chose the titular carry its luck, and
-    those end at its clean_since. Both forecasts are rebuilt from the same
+    those end at its clean_since. A titular that a later one replaced is no
+    challenger: the titular's own row already compares the two. Both forecasts are rebuilt from the same
     member records on every question, so the ones published before the
     promotion compare them as well. Until 2026-12-09 the start was the
     promotion day itself, which put every challenger's clock back to zero at
@@ -405,7 +411,7 @@ def challenges(chosen: tuple[vs.Variant, ...], titular: Titular) -> list[tuple[v
             continue  # today against a promoted titular is the titular's own row
         for g in v.groups:
             base, since = titular_of(titular, g)
-            if v.name == base:
+            if v.name == base or v.name in vs_chain(titular, g):
                 continue
             start = start_of(v.clean_since)
             if since is not None:
@@ -447,6 +453,8 @@ def board(items: list[dict], chosen: tuple[vs.Variant, ...], titular: Titular, p
         d, days = compare(items, v.name, base, g, start)
         row = stats_row(v, g, base, start, d, days)
         row["verdict"] = verdict(row, v.cost)
+        if row["n"] and not row["better"] and not row["worse"]:
+            row["verdict"] = "no question changed"
         rows.append(row)
     # One per mechanism of a group (livro_caixa.md, 4.4), then one per group,
     # which publishes a single variant.
@@ -570,14 +578,14 @@ def render(notes: list[str], skipped: list[dict], proof: dict, rows: list[dict],
         where = "in the window" if w["failed"] else "before the window"
         lines.append(f"- not matching {where}: {shown}{' ...' if len(failed) > 12 else ''}")
     lines += ["", f"## Challengers against the titular ({titular_label(titular)}), questions that did not choose them", "",
-              "| Variant | Group | Mechanism | Cost | From | n | Opening days | Mean vs titular [90% CI] | P(gain > 0) "
-              "| Largest win share | Verdict |",
-              "|---|---|---|---|---|---|---|---|---|---|---|"]
+              "| Variant | Group | Mechanism | Cost | From | n | Opening days | Changed | Mean vs titular [90% CI] "
+              "| P(gain > 0) | Largest win share | Verdict |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         own = r["variant"] == titular_of(titular, r["group"])[0]
         name = f"{r['variant']} (titular, against {r['against']})" if own else r["variant"]
         lines.append(f"| {name} | {r['group']} | {r['mechanism']} | {r['cost']} | {r['from']} | {r['n']} | {r['days']} | "
-                     f"{fmt_mean(r)} | {fmt_p(r)} | {fmt_share(r)} | {r['verdict']} |")
+                     f"{r['better'] + r['worse']} | {fmt_mean(r)} | {fmt_p(r)} | {fmt_share(r)} | {r['verdict']} |")
     lines += ["", "Each row reads the questions of its group published from its From day on: the variant's clean_since, "
               "or the titular's when later. Rule: at least "
               f"{MIN_N_FREE} (free) or {MIN_N} (paid) questions on {MIN_DAYS} opening days; promote at P of "
@@ -638,7 +646,8 @@ async def run(rounds: list[str], records_root: str, titular_spec: str | list[str
     records = ls.load_records(records_root)
     cases, skipped, notes = build_cases(rounds, records)
     notes.insert(0, f"records: {len(records)} posts in {records_root}")
-    items = [await score_case(case, vs.VARIANTS) for case in cases]
+    with vs.publishing({g: vs_chain(titular, g) for g in titular}):
+        items = [await score_case(case, vs.VARIANTS) for case in cases]
     proof = prove(items, titular, window_start(vs.VARIANTS, titular))
     rows = board(items, vs.VARIANTS, titular, proof)
     ref = reference(items, vs.VARIANTS, titular)

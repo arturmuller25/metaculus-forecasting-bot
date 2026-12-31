@@ -8,6 +8,7 @@ Run: uv run python test_mc_power.py
 import asyncio
 import math
 import os
+import types
 
 os.environ.setdefault("METACULUS_TOKEN", "offline")
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
@@ -46,7 +47,7 @@ async def fake_today(case):
 orig = vs.today
 vs.today = fake_today
 try:
-    out = asyncio.run(v.build(None))
+    out = asyncio.run(v.build(types.SimpleNamespace(group="multiple_choice")))
 finally:
     vs.today = orig
 expected = [0.6 ** 1.5 / (0.6 ** 1.5 + 0.4 ** 1.5), 0.4 ** 1.5 / (0.6 ** 1.5 + 0.4 ** 1.5)]
