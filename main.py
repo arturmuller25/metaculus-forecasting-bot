@@ -1367,6 +1367,18 @@ def _ids_from_env(name: str, default: list) -> list:
     return ids or list(default)
 
 
+def futureeval_off() -> bool:
+    """
+    FUTUREEVAL_OFF=1 keeps the bot out of the seasonal FutureEval tournament
+    and of MiniBench, which share one set of rules, while Market Pulse and the
+    other extra modes go on. The library adds each new MiniBench round by
+    itself, so without this the only way out was to stop the whole bot.
+    coverage_check.py reads the same variable, so no alert is raised for the
+    questions left out.
+    """
+    return (os.getenv("FUTUREEVAL_OFF") or "").strip() == "1"
+
+
 async def run(mode: str, publish: bool, samples: int, limit: int | None) -> list:
     bot = build_bot(publish, samples)
     client = MetaculusClient()
@@ -1382,6 +1394,9 @@ async def run(mode: str, publish: bool, samples: int, limit: int | None) -> list
     }
     if mode not in targets:
         raise ValueError(f"unknown mode: {mode}")
+    if futureeval_off() and mode in ("tournament", "minibench"):
+        print("FUTUREEVAL_OFF=1: the bot stays out of the seasonal tournament and MiniBench.")
+        targets[mode] = []
     if mode in ("cup", "test"):
         bot.skip_previously_forecasted_questions = False
 

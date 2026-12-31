@@ -95,8 +95,11 @@ def main_mode_tournaments() -> list:
     """
     The tournaments `main.py --mode tournament` forecasts, read from the
     library as main.py reads them, so a new season moves the open check along
-    with the bot. TOURNAMENTS when the library cannot be imported.
+    with the bot. TOURNAMENTS when the library cannot be imported, and none
+    with FUTUREEVAL_OFF=1 (main.futureeval_off).
     """
+    if (os.getenv("FUTUREEVAL_OFF") or "").strip() == "1":
+        return []
     # AI_COMPETITION_IDS (main._ids_from_env) adds a new season by variable.
     seasonal = [int(p.strip()) if p.strip().isdigit() else p.strip()
                 for p in (os.getenv("AI_COMPETITION_IDS") or "").split(",") if p.strip()]
@@ -223,7 +226,7 @@ def main() -> None:
     me = get("/users/me/")["id"]
     in_actions = os.getenv("GITHUB_ACTIONS") == "true"
     checked = missed = 0
-    for tournament in TOURNAMENTS:
+    for tournament in main_mode_tournaments():
         statuses = ["closed", "resolved"]
         mine = {p["id"] for p in posts(tournaments=tournament, statuses=statuses, forecaster_id=me)}
         for post in posts(tournaments=tournament, statuses=statuses):

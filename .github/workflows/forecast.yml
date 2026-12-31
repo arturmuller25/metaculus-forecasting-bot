@@ -222,6 +222,9 @@ jobs:
           # (33121, market-pulse-26q4). For Spring 2027 and Market Pulse 27Q1.
           AI_COMPETITION_IDS: ${{ vars.AI_COMPETITION_IDS }}
           MARKET_PULSE_IDS: ${{ vars.MARKET_PULSE_IDS }}
+          # "1" keeps the bot out of the seasonal tournament and MiniBench;
+          # the extra modes go on (main.py, futureeval_off).
+          FUTUREEVAL_OFF: ${{ vars.FUTUREEVAL_OFF }}
           # Listing by schedule in those modes (main.py, _add_open_by_time):
           # "0" turns it off; hours during which a question the API does not
           # call open is still tried (empty: 0, never).
@@ -298,6 +301,9 @@ jobs:
         if: always()
         env:
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
+          AI_COMPETITION_IDS: ${{ vars.AI_COMPETITION_IDS }}
+          FUTUREEVAL_OFF: ${{ vars.FUTUREEVAL_OFF }}
+          LITELLM_LOCAL_MODEL_COST_MAP: "True" # as in watch.yml: no price list download
         run: mkdir -p logs && uv run python coverage_check.py --hours 6 | tee logs/coverage.txt || echo "coverage check failed, ignoring"
 
       - name: Alert on hidden problems
