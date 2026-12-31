@@ -646,7 +646,7 @@ def part_9() -> None:
 def part_10() -> None:
     print("\n10. No en or em dash")
     changed = ["cc_code_tool.py", "cc_forecaster.py", "agent_forecaster.py", "README.md", "test_cc_code_tool.py",
-               "embedded_data.py", "test_embedded_data.py", "resolution_fetch.py",
+               "embedded_data.py", "test_embedded_data.py", "resolution_fetch.py", "page_decode.py",
                os.path.join(".github", "workflows", "forecast.yml"), os.path.join(".github", "workflows", "cc_check.yml")]
     dashed = []
     for name in changed:

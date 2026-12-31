@@ -6,7 +6,9 @@ Command-line entry point.
     uv run python main.py --mode tournament --publish  # submit forecasts
 
 Without --publish the bot runs the full pipeline and saves reports to logs/,
-but submits nothing.
+but submits nothing. The tournament rules forbid changing the bot after seeing
+its forecast on an open or upcoming tournament question: rehearse changes in
+the testing area or on closed questions.
 """
 
 from __future__ import annotations

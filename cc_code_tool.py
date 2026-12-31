@@ -769,11 +769,10 @@ def _is_text(content_type: str, body: bytes) -> bool:
 
 
 def _decode(content_type: str, body: bytes) -> str:
-    match = re.search(r"charset=([A-Za-z0-9._-]+)", content_type)
-    try:
-        return body.decode(match.group(1) if match else "utf-8", errors="replace")
-    except LookupError:
+    module = _local_module("page_decode")
+    if module is None:
         return body.decode("utf-8", errors="replace")
+    return module.decode(content_type, body)
 
 
 def _extension(content_type: str, url: str) -> str:
@@ -785,35 +784,38 @@ def _extension(content_type: str, url: str) -> str:
     return ext if re.fullmatch(r"\.[a-z0-9]{1,5}", ext) else (".txt" if kind.startswith("text/") else ".bin")
 
 
-def _embedded_data_module():
+def _local_module(name: str):
     """
-    embedded_data.py from this file's own folder. The server runs under
-    python -I, which leaves that folder off sys.path, so it is loaded by
-    path; None when it is missing or fails to load.
+    embedded_data.py or page_decode.py from this file's own folder. The
+    server runs under python -I, which leaves that folder off sys.path, so it
+    is loaded by path; None when it is missing or fails to load. One thread
+    at a time: two downloads that finish together would otherwise find the
+    module in sys.modules before it finished loading.
     """
-    global _EMBEDDED
-    if _EMBEDDED is None:
-        try:
-            import importlib.util
-            module = sys.modules.get("embedded_data")
-            if module is None:
-                path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "embedded_data.py")
-                spec = importlib.util.spec_from_file_location("embedded_data", path)
-                module = importlib.util.module_from_spec(spec)
-                # dataclasses look the module up in sys.modules while it loads.
-                sys.modules["embedded_data"] = module
-                try:
-                    spec.loader.exec_module(module)
-                except BaseException:
-                    sys.modules.pop("embedded_data", None)
-                    raise
-            _EMBEDDED = module
-        except Exception:  # noqa: BLE001 - the tool works without it
-            _EMBEDDED = False
-    return _EMBEDDED or None
+    with _LOCAL_LOCK:
+        if name not in _LOCAL:
+            try:
+                import importlib.util
+                module = sys.modules.get(name)
+                if module is None:
+                    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{name}.py")
+                    spec = importlib.util.spec_from_file_location(name, path)
+                    module = importlib.util.module_from_spec(spec)
+                    # dataclasses look the module up in sys.modules while it loads.
+                    sys.modules[name] = module
+                    try:
+                        spec.loader.exec_module(module)
+                    except BaseException:
+                        sys.modules.pop(name, None)
+                        raise
+                _LOCAL[name] = module
+            except Exception:  # noqa: BLE001 - the tool works without it
+                _LOCAL[name] = None
+        return _LOCAL[name]
 
 
-_EMBEDDED: Any = None
+_LOCAL: dict[str, Any] = {}  # modules loaded by _local_module, None when one failed
+_LOCAL_LOCK = threading.Lock()
 
 
 def _is_html(text: str, got: "Fetched") -> bool:
@@ -889,7 +891,7 @@ def _hidden_data(text: str, got: "Fetched") -> str:
     """
     if not _is_html(text, got):
         return ""
-    module = _embedded_data_module()
+    module = _local_module("embedded_data")
     if module is None:
         return ""
     try:

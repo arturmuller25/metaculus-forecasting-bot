@@ -228,7 +228,9 @@ Fill in `.env`:
 # Dry run on the Metaculus bot testing area (nothing is published)
 uv run python main.py --mode test
 
-# Dry run on the live tournaments
+# Dry run on the live tournaments. The rules forbid changing the bot after
+# seeing its forecast on an open or upcoming tournament question, so rehearse
+# changes in the testing area or on closed questions instead
 uv run python main.py --mode tournament
 
 # Forecast and publish
@@ -414,6 +416,7 @@ These spend API credits and publish nothing.
 | `claude_search.py` | Claude's web research through the Anthropic API, with the sources it found; stops at 240 s and keeps what it has; the OpenRouter route is the fallback |
 | `agent_forecaster.py` | agentic forecaster on the Anthropic API (web search, page reading, code execution): a member with `AGENT_MEMBER=1`, or a shadow that runs after the forecasts are published with `SHADOW_MODELS=agent/claude-sonnet-5-5@xhigh` (at `high`, Sonnet 5.5 barely searched) |
 | `cc_forecaster.py` | forecaster on the Claude Code CLI and a Claude subscription: `claudecode/<model>@<effort>` (prompt only) and `claudecode-agent/<model>@<effort>` (web search and page reading), run as shadows after everything else or, with a fallback model, as a member |
+| `page_decode.py` | the text of a downloaded page in the encoding it really uses: many statistics offices declare it only inside the page; used by `resolution_fetch.py` and `fetch_raw`. Standard library only |
 | `embedded_data.py` | the data a web page carries in its code but not in its text (the series behind a Highcharts or similar chart, `__NEXT_DATA__` and the Next.js stream, JSON-LD, `data-*` JSON, long tables) and its links to data files, with Datawrapper charts linked by the version-free CSV route; used by `resolution_fetch.py` and `fetch_raw`. Standard library only |
 | `cc_code_tool.py` | MCP server the Claude Code agent gets with `CC_CODE_TOOL=1`: `fetch_raw` (one public http(s) file, checked to a public address, no login, size and time limits; on an HTML page it lists the data found in the page's code, then shows the visible text) and `run_python` (the program in a throwaway Docker container with no network, mount or host variable, the downloaded files in `data/`); `--selftest` checks the sandbox, `--cli-check` one real call |
 | `prompt_variants.py` | prompt variants for the Claude Code shadows (`<spec>+<variant>` in `SHADOW_MODELS`) |
@@ -433,7 +436,7 @@ These spend API credits and publish nothing.
 | `market_calibration.py` | walk-forward calibration of `market_query.py` on past dates of several series, without LLM calls |
 | `seats_replay.py` | scores ensembles of different sizes and aggregation rules from recorded replay answers, without new calls |
 | `live_score.py` | scores the recorded forecasts of production (members, the reserve, shadows) against the published pool on resolved questions, without model or API calls |
-| `variants.py` | the forecast each free variant (one standardization pass, the agent or Sonnet alone, the agent alone on numeric questions with B2's guards, other widenings, extremized binaries, the agent weighted 2 to 1, the agent alone on binaries when it opened the source, the members' pool where `AGENT_ALONE` published the agent alone) would publish, rebuilt from the member records with production's pooling and CDF code, and the mechanism each one acts on in each question group |
+| `variants.py` | the forecast each free variant (one standardization pass, the agent or Sonnet alone, the agent alone on numeric questions with B2's guards, other widenings, extremized binaries, the agent weighted 2 to 1, the agent alone on binaries when it opened the source, the members' pool where `AGENT_ALONE` published the agent alone) would publish, each step added to the forecast standing on what production publishes now (the board's titulars), rebuilt from the member records with production's pooling and CDF code, and the mechanism each one acts on in each question group |
 | `shadow_board.py` | scores every variant of `variants.py` against the titular of each question group on resolved questions, offline, checks first that the rebuilt titular equals the published forecast, and proposes promote, keep or demote per variant and group by a skeptical posterior, one promotion per mechanism and per group, from 12 resolved questions for a free variant and 20 for a paid one, and only when neither the largest single win nor the largest single loss exceeds half the total gain; each challenger reads from the later of its own and the titular's clean date; a later `--titular` on the same group follows the earlier one, and each question is rebuilt with the titular in effect when it was published (`--titular NAME[:GROUP,...]@DATE` names what production publishes; `test_shadow_board.py` tests it on synthetic records) |
 | `panel_score.py` | scores the offline panel experiments (the replayed agent, gap-fill, supervisor) against the pair |
 | `coverage_check.py` | lists recently closed questions the bot did not forecast (runs at the end of each Actions run); with `--open MINUTES`, the questions open now for longer than that without a forecast |

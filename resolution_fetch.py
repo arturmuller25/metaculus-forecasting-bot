@@ -11,7 +11,8 @@ For each URL (Metaculus pages excluded, at most MAX_URLS):
      plus the data the page carries in its code (chart series, Next.js
      data, long tables, data links: embedded_data.py) and the current CSV
      of each Datawrapper chart (HIDDEN_DATA=0 turns these two off); a
-     Humanitarian Data Exchange dataset is read through its CKAN API;
+     Humanitarian Data Exchange dataset is read through its CKAN API and a
+     FRED series page through its official CSV file;
   2. when the direct download is blocked, is a PDF, or brings almost no text
      (a page built by JavaScript), the r.jina.ai reader, which renders the
      page (rendered_fetch.py; RENDERED_FETCH=0 turns it off). The block
@@ -36,8 +37,10 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin
 
 import requests
+from urllib3.exceptions import ReadTimeoutError
 
 import embedded_data
+import page_decode
 import rendered_fetch
 
 MAX_URLS = 4
@@ -56,6 +59,10 @@ HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/json,text/csv,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
 }
+# The library's own name. FRED drops the connection of a program that calls
+# itself a browser and answers one that says what it is.
+PLAIN_HEADERS = {"User-Agent": requests.utils.default_user_agent(), "Accept": "*/*"}
+PLAIN_HOSTS = re.compile(r"https?://(?:[a-z0-9-]+\.)*stlouisfed\.org(?:[:/?#]|$)", re.IGNORECASE)
 
 _URL_RE = re.compile(r"https?://[^\s<>\"'\]\}]{1,2000}")
 # Bot checks and error pages that come back with a normal status.
@@ -242,9 +249,29 @@ def _summarize_json(raw: str) -> str:
     return json.dumps(data, ensure_ascii=False)[:MAX_TEXT]
 
 
-def _download(url: str) -> tuple[int, str, str, bool]:
-    """Status, content type, text and whether the body was truncated."""
-    with requests.get(url, headers=HEADERS, timeout=TIMEOUT, stream=True, allow_redirects=True) as r:
+def _download(url: str, headers: dict[str, str] = HEADERS) -> tuple[int, str, str, bool]:
+    """
+    Status, content type, text and whether the body was truncated. A
+    connection dropped without an answer is tried once more under the
+    library's own name; a refusal (403) is an answer and is not retried, and
+    neither is a host that goes silent, before the answer or in the middle of
+    it, which would only double the wait.
+    """
+    if PLAIN_HOSTS.match(url):
+        headers = PLAIN_HEADERS
+    try:
+        return _download_once(url, headers)
+    except requests.ConnectionError as exc:
+        # requests hands over a silence in the middle of the body as a plain
+        # ConnectionError around urllib3's ReadTimeoutError.
+        silent = isinstance(exc, requests.Timeout) or (exc.args and isinstance(exc.args[0], ReadTimeoutError))
+        if headers is PLAIN_HEADERS or silent:
+            raise
+        return _download_once(url, PLAIN_HEADERS)
+
+
+def _download_once(url: str, headers: dict[str, str]) -> tuple[int, str, str, bool]:
+    with requests.get(url, headers=headers, timeout=TIMEOUT, stream=True, allow_redirects=True) as r:
         chunks, size, truncated = [], 0, False
         for chunk in r.iter_content(65536):
             chunks.append(chunk)
@@ -253,8 +280,8 @@ def _download(url: str) -> tuple[int, str, str, bool]:
                 truncated = True
                 break
         body = b"".join(chunks)
-        encoding = r.encoding or "utf-8"
-        return r.status_code, r.headers.get("Content-Type", ""), body.decode(encoding, errors="replace"), truncated
+        ctype = r.headers.get("Content-Type", "")
+        return r.status_code, ctype, page_decode.decode(ctype, body), truncated
 
 
 def _linked_data(page_url: str, raw: str, words: list[str]) -> str:
@@ -375,6 +402,39 @@ def _read_hdx(url: str, words: list[str]) -> str | None:
     return f"HDX data file {pick.get('name', '')} ({pick['url']}):\n{summary}" if summary else None
 
 
+def fred_series(url: str) -> str | None:
+    """The series id of a FRED series page or data file, None for any other page."""
+    m = re.match(
+        r"https?://fred\.stlouisfed\.org/(?:series/|data/|graph/fredgraph\.csv\?(?:[^#]*&)?id=)([A-Za-z0-9_]+)", url)
+    return m.group(1) if m else None
+
+
+def _read_fred(url: str, words: list[str]) -> str | None:
+    """
+    A FRED series: the official CSV file, which carries the latest value, and
+    the top of the page (title, units, release). The page alone was reaching
+    the forecasters as an archived copy up to two weeks old.
+    """
+    series = fred_series(url)
+    if not series:
+        return None
+    # A file address is read as given: it can ask for a change, a vintage or a second series.
+    data = url.split("#", 1)[0] if "/fredgraph.csv" in url else f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series}"
+    status, _, text, truncated = _download(data, PLAIN_HEADERS)
+    if status >= 400 or series.lower() not in text[:200].lower():
+        return None
+    about = ""
+    try:
+        status, _, page, _ = _download(f"https://fred.stlouisfed.org/series/{series}", PLAIN_HEADERS)
+        if status < 400:
+            parser = _Text()
+            parser.feed(page)
+            about = f"Title: {parser.title.strip()}\n{parser.text()[:1500]}\n\n"
+    except requests.RequestException:  # the file is what matters
+        pass
+    return f"{about}Official series file {data}:\n{_summarize_csv(text, [], truncated)}"
+
+
 def _read_archived(url: str, words: list[str]) -> tuple[str, str] | None:
     r = requests.get("https://archive.org/wayback/available", params={"url": url}, timeout=TIMEOUT)
     snap = (r.json().get("archived_snapshots") or {}).get("closest") or {}
@@ -388,9 +448,12 @@ def fetch_one(url: str, words: list[str]) -> tuple[str, str]:
     """(how it was read, text) for one URL; never raises."""
     errors = []
     shell = ""  # a direct download with almost no text, shown when the reader does no better
-    readers = (("HDX data API", _read_hdx), ("direct download", _read), (RENDERED, _read_rendered))
+    readers = (("HDX data API", _read_hdx), ("FRED series file", _read_fred),
+               ("direct download", _read), (RENDERED, _read_rendered))
     for how, reader in readers:
         if how == "HDX data API" and "data.humdata.org/dataset/" not in url:
+            continue
+        if how == "FRED series file" and not fred_series(url):
             continue
         if how == RENDERED and not rendered_fetch.enabled():
             continue
