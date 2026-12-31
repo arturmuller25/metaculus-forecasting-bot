@@ -107,8 +107,12 @@ OPENED = "(opened: yes)"
 # variants below, or were read with them: every measure behind them, taken
 # from 14/11 to 25/11, used live questions of R3, R4 and the Fall the bot
 # forecast by 2026-11-14, and replays. The board keeps them out of each
-# variant's verdict.
+# variant's verdict, except where the outcome came later (LIST_FIXED).
 SELECTION_END = "2026-11-15"
+# The list was fixed on 2026-11-29 at 22:01 in Brasilia, 2026-11-30 in UTC:
+# an outcome entered on Metaculus after that day was read by none of the
+# measures that chose the first variants, whenever the question was published.
+LIST_FIXED = "2026-11-30"
 
 
 class Unavailable(Exception):
@@ -153,6 +157,13 @@ class Variant:
     clean_since: str  # UTC date: questions published from then on did not choose it
     build: Callable[[Case], Awaitable[list[float]]]
     what: str
+    # The last UTC day whose outcomes were read when the variant was chosen,
+    # where it is not clean_since. Outcomes entered later are clean too.
+    chosen_on: str = ""
+
+    @property
+    def read_until(self) -> str:
+        return self.chosen_on or self.clean_since
 
     def mechanism_in(self, group: str) -> str:
         return self.mechanism if isinstance(self.mechanism, str) else self.mechanism[group]
@@ -813,21 +824,21 @@ TODAY = Variant("today", "titular", "free", 0.0, GROUPS_ALL, SELECTION_END, toda
 VARIANTS = (
     TODAY,
     Variant("one_pass", STANDARDIZATION, "free", 0.5, NUMERIC, SELECTION_END, one_pass,
-            "V2: the pooled CDF passes the library's standardization once"),
+            "V2: the pooled CDF passes the library's standardization once", LIST_FIXED),
     Variant("agent_alone", MEMBER_MIX, "free", 1.0, GROUPS_ALL, SELECTION_END, agent_alone,
-            "the agent member alone"),
+            "the agent member alone", LIST_FIXED),
     Variant("agent_alone_numeric", WIDTH, "free", 1.0, NUMERIC, SELECTION_END, agent_alone_numeric,
-            "B2: the agent member alone on numeric and discrete questions, with the guards"),
+            "B2: the agent member alone on numeric and discrete questions, with the guards", LIST_FIXED),
     Variant("sonnet_alone", MEMBER_MIX, "free", 1.0, GROUPS_ALL, SELECTION_END, sonnet_alone,
-            "the Claude Sonnet member alone"),
+            "the Claude Sonnet member alone", LIST_FIXED),
     Variant("widen_1.00", WIDTH, "free", 0.5, NUMERIC, SELECTION_END, widened(1.0),
-            "member CDFs without the 15% widening"),
+            "member CDFs without the 15% widening", LIST_FIXED),
     Variant("widen_1.05", WIDTH, "free", 0.5, NUMERIC, SELECTION_END, widened(1.05),
-            "member CDFs widened 5%"),
+            "member CDFs widened 5%", LIST_FIXED),
     Variant("extremize_1.1", BOLDNESS, "free", 0.5, BINARY, SELECTION_END, extremized(1.1),
-            "the binary pool times 1.1 in log-odds"),
+            "the binary pool times 1.1 in log-odds", LIST_FIXED),
     Variant("extremize_1.2", BOLDNESS, "free", 0.5, BINARY, SELECTION_END, extremized(1.2),
-            "the binary pool times 1.2 in log-odds"),
+            "the binary pool times 1.2 in log-odds", LIST_FIXED),
     # 2026-12-10: over all 165 resolved binaries the Platt slope fits at about
     # 1.4 (calib_bin.py), a fit read from the outcomes, so these two count
     # only questions published from today on.
@@ -836,11 +847,11 @@ VARIANTS = (
     Variant("extremize_1.4", BOLDNESS, "free", 0.5, BINARY, "2026-12-10", extremized(1.4),
             "the binary pool times 1.4 in log-odds"),
     Variant("agent_weight_2", MEMBER_MIX, "free", 0.5, GROUPS_ALL, SELECTION_END, agent_weight_2,
-            "B1: the agent member weighs 2 against 1"),
+            "B1: the agent member weighs 2 against 1", LIST_FIXED),
     # The rule for P5 (REGRA_BINARIAS_AO_VIVO.md, 29/11) was written before any
     # score of a binary forecast from 21/11 on, when the agent became a member.
     Variant("binary_conditional", BOLDNESS, "free", 1.0, BINARY, "2026-11-21", binary_conditional,
-            "P5: the agent alone when it opened the source and agrees on the side"),
+            "P5: the agent alone when it opened the source and agrees on the side", LIST_FIXED),
     Variant("narrow_market_0.69", WIDTH, "free", 0.5, NUMERIC, "2026-12-03", narrow_market,
             "crypto, commodity, FX, bond and retail-price questions (not stocks or indices) widened 0.69"),
     Variant("volatility_width", WIDTH, "free", 0.5, NUMERIC, "2026-12-03", volatility_width,

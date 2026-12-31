@@ -51,13 +51,15 @@ EWMA_LAMBDA = 0.94
 # worse per question (90% interval -2.0 to +0.2), so it stays off.
 DEMEAN = os.getenv("MARKET_DEMEAN", "0").strip() == "1"
 
-# Stretch of the level-at-end distribution around its median, by symbol. The
-# 10-year yield's baseline is too wide: its 10th to 90th percentile range held
-# 88% of 172 windows since 2020 (target 80%), and 0.9 scored +1.1 per question
-# [90% CI +0.45; +1.76] against 1.0; the same on the HY spread did not gain
-# (+0.2, CI across zero), so it stays at 1.0
-# (resultados_2026-12-03/comentarios_lideres/ANALISE_MARKET_PULSE.md, 6, item 4).
-LEVEL_WIDTH = {"^TNX": 0.9}
+# Stretch of the level-at-end distribution around its median, by symbol: none
+# now. From 2026-12-03 to 2026-12-30 the 10-year yield had 0.9, because its
+# 10th to 90th percentile range held 88% of 172 windows (target 80%). That
+# measure had given the model FRED's history since 1962, while production
+# reads the last ten years from Yahoo. On what production reads, the range
+# holds 80.3% [90% CI 77.3; 83.2] and 0.9 scores
+# -1.00 per question [-1.96; -0.10] against 1.0, in all ten possible sequences
+# of windows (resultados_2026-12-30/reddit/verificacao_1.md, 3).
+LEVEL_WIDTH: dict[str, float] = {}
 
 # A relative-return window holding a quarterly results release of either
 # stock is widened around its median. On the real release dates (SEC 8-K

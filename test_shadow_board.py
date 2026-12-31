@@ -684,6 +684,61 @@ def test_challengers_read_from_the_later_clean_since():
     assert sb.window_start(chosen, {}) == sb.start_of(vs.SELECTION_END)
 
 
+def outcome_items(spec: list[tuple[str, str, float]], base: str = "today") -> list[dict]:
+    """Matched numeric questions from (published day, day the outcome was entered, gain of the challenger)."""
+    return [{"group": NUM, "published_at": sb.start_of(published) + 3600, "open_day": published, "settled_day": settled,
+             "proof": {"match": True}, "scores": {"today": -50.0, base: -50.0, "narrow_market_0.69": -50.0 + gain}}
+            for published, settled, gain in spec]
+
+
+def test_outcomes_entered_after_the_choice_count():
+    # narrow_market_0.69 was chosen on 2026-12-03 from outcomes read by then.
+    v = vs.BY_NAME["narrow_market_0.69"]
+    assert v.clean_since == v.read_until == "2026-12-03"
+    items = outcome_items([
+        ("2026-11-20", "2026-11-28", 9.0),  # its outcome chose the variant
+        ("2026-11-20", "2026-12-03", 9.0),  # entered on the day of the choice: it may have been read
+        ("2026-11-20", "2026-12-11", -70.0),  # open at the choice: news
+        ("2026-12-05", "2026-12-09", 2.0),  # published after the choice
+        ("2026-12-05", "", 2.0),  # no date of the outcome: the publication day decides
+        ("2026-11-20", "", 9.0),
+    ])
+    row = by_key(sb.board(items, (vs.TODAY, v), {}, OK))[("narrow_market_0.69", NUM)]
+    assert (row["n"], row["by_outcome"], row["better"], row["worse"]) == (3, 1, 2, 1), row
+    assert abs(row["mean"] - (-66.0 / 3)) < 1e-9 and row["from"] == "2026-12-03"
+    window = sb.verdict_window((vs.TODAY, v), {})
+    assert [window(i) for i in items] == [False, False, True, True, True, False]
+
+
+def test_first_variants_count_outcomes_after_the_list_was_fixed():
+    # Their measures read outcomes until the list was fixed, two weeks after SELECTION_END.
+    first = [v for v in vs.VARIANTS if v.clean_since <= "2026-11-21"]
+    assert len(first) == 11 and vs.TODAY in first
+    assert all(v.read_until == vs.LIST_FIXED for v in first if v is not vs.TODAY)
+    assert all(v.read_until == v.clean_since for v in vs.VARIANTS if v not in first)
+    item = {"published_at": sb.start_of("2026-11-10")}
+    counts = sb.counts_for(vs.BY_NAME["widen_1.05"], "today", None)
+    assert not counts({**item, "settled_day": "2026-11-20"}) and not counts({**item, "settled_day": vs.LIST_FIXED})
+    assert counts({**item, "settled_day": "2026-12-01"})
+
+
+def test_an_outcome_must_be_news_to_the_titular_too():
+    # core_0.9_w0.5 was chosen on 2026-12-04, a day after narrow_market_0.69.
+    titular = sb.parse_titular("core_0.9_w0.5@2026-12-10")
+    items = outcome_items([("2026-11-20", "2026-12-04", 9.0), ("2026-11-20", "2026-12-08", 1.0),
+                           ("2026-12-03", "2026-12-04", 9.0), ("2026-12-11", "2026-12-20", 1.0)], "core_0.9_w0.5")
+    chosen = (vs.TODAY, vs.BY_NAME["narrow_market_0.69"], vs.BY_NAME["core_0.9_w0.5"])
+    rows = by_key(sb.board(items, chosen, titular, OK))
+    row = rows[("narrow_market_0.69", NUM)]
+    assert row["against"] == "core_0.9_w0.5" and (row["n"], row["by_outcome"], row["mean"]) == (2, 1, 1.0), row
+    # The titular's own row: published since the promotion, or resolved after that day.
+    own = rows[("core_0.9_w0.5", NUM)]
+    assert own["against"] == "today" and (own["n"], own["by_outcome"]) == (1, 0)
+    late = outcome_items([("2026-12-05", "2026-12-10", 0.0), ("2026-12-05", "2026-12-11", 0.0)], "core_0.9_w0.5")
+    own = by_key(sb.board(late, chosen, titular, OK))[("core_0.9_w0.5", NUM)]
+    assert (own["n"], own["by_outcome"]) == (1, 1)
+
+
 def test_strict_json():
     result = {"markdown": "x", "rows": [{"p": math.nan, "mean": np.float64("nan"), "n": np.int64(3), "ok": np.bool_(True),
                                          "hi": math.inf, "pair": (1.0, np.float64(2.5))}]}
@@ -777,7 +832,7 @@ def test_board_end_to_end():
         proof, rows, md = result["proof"], by_key(result["rows"]), result["markdown"]
         assert proof["ok"] and proof["window"]["questions"] == 36 and proof["window"]["passed"] == 36
         assert proof["all"]["questions"] == 38  # the two before the window are read, and the unresolved one is not
-        assert "no cache at" in md and "verdict window, questions published from 2026-11-15 on: 36 of 36" in md
+        assert "no cache at" in md and "verdict window, questions published from 2026-11-15 on or resolved after the choice: 36 of 36" in md
         assert rows[("one_pass", NUM)]["n"] == 8 and rows[("extremize_1.2", "binary")]["n"] == 24
         # One row per group a variant changes.
         assert [rows[("agent_alone", g)]["n"] for g in vs.GROUPS_ALL] == [24, 4, 8]
@@ -802,6 +857,26 @@ def test_board_end_to_end():
 
         loaded = json.loads(text, parse_constant=refuse)
         assert "NaN" not in text and len(loaded["rows"]) == len(result["rows"]) and loaded["titular"] == {}
+
+
+def test_board_reads_the_outcome_date_of_the_post():
+    with tempfile.TemporaryDirectory() as root:
+        rounds = write_world(root)
+        # The two questions published before the window (137 binary, 138 numeric): one outcome came
+        # after the list was fixed, the other before.
+        for pid, settled in ((137, "2026-12-02T10:00:00.5Z"), (138, "2026-11-20T10:00:00Z")):
+            path = os.path.join(root, "round", "cache", f"post_{pid}.json")
+            with open(path, encoding="utf-8") as fh:
+                p = json.load(fh)
+            p["question"].update(resolution_set_time=settled, actual_resolve_time="2026-11-19T00:00:00Z")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(p, fh)
+        result = run(sb.run(rounds, os.path.join(root, "artifacts"), "today"))
+        rows = by_key(result["rows"])
+        assert (rows[("extremize_1.2", "binary")]["n"], rows[("extremize_1.2", "binary")]["by_outcome"]) == (25, 1)
+        assert (rows[("one_pass", NUM)]["n"], rows[("one_pass", NUM)]["by_outcome"]) == (8, 0)
+        assert result["proof"]["window"]["questions"] == 37 and result["proof"]["all"]["questions"] == 38
+        assert "| 25 (1 by outcome) |" in result["markdown"]
 
 
 def test_board_with_answer_texts():
