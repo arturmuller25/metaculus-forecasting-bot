@@ -136,8 +136,12 @@ assert ask(None, None)[0] == [(SONNET, 0.9)]
 got, rec, _ = ask(0.2, 0.4, 0.3, numeric=True)
 assert got == [(OPUS, 0.2), (GPT, 0.4)] and ("shadow", OPUS + B.TWICE_SUFFIX, 0.3) in rec
 assert ask(0.2, None, 0.3, numeric=True)[0] == [(OPUS, 0.2), (OPUS + B.TWICE_SUFFIX, 0.3)]
-got, rec, _ = ask(None, 0.4, 0.3, numeric=True)
-assert got == [(GPT, 0.4)] and ("shadow", OPUS + B.TWICE_SUFFIX, 0.3) in rec
+# The first Opus run fails and the second answers: the second is the agent's answer, recorded once, under its plain name.
+got, rec, head = ask(None, 0.4, 0.3, numeric=True)
+assert got == [(OPUS, 0.3), (GPT, 0.4)] and "pooled as equals" in head
+assert rec == sorted([("member", OPUS, 0.3), ("member", GPT, 0.4), ("benched", SONNET, 0.9)])
+assert ask(None, None, 0.3, numeric=True)[0] == [(OPUS, 0.3)]
+assert ask(None, 0.4, None, numeric=True)[0] == [(GPT, 0.4)]
 # On the Fall tournament only: a MiniBench question keeps the two Opus runs.
 assert ask(0.2, 0.4, project=main.FALL_PROJECT_ID)[0] == [(OPUS, 0.2), (GPT, 0.4)]
 assert ask(0.2, 0.4, project=33228)[0] == [(OPUS, 0.2)]

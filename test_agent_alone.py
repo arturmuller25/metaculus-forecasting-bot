@@ -549,16 +549,29 @@ check("3f. second run fails: the first published alone",
 check("3f. comment as before", pred.reasoning.startswith(f"Published: the forecast of the agent {OPUS_AGENT} alone"), True)
 check("3f. warning logged", bool(capture.has("second run gave no answer")), True)
 
-# The first run fails: the pool of the other members; the second run only a shadow.
+# The first run fails: the second is the agent's answer, published alone under the agent's name.
 AGENT_QUEUE[:] = ["error", "facts\n" + block(q, 0.1)]
 qq = fr.question_object(dict(rows[46563], post_id=46999))
 qq.id_of_post = 46999
 pred = asyncio.run(b._run_forecast_on_numeric(qq, "research"))
-check("3g. first run fails: second recorded as a shadow, pool published",
+check("3g. first run fails: the second recorded as the agent, the others benched",
       sorted([r["role"], r["model"]] for r in records(46999)),
-      sorted([["member", SONNET_DIRECT], ["member", SOL], ["shadow", TWICE_NAME], ["shadow", SOL]]))
-check("3g. comment is the pool's", (pred.reasoning.startswith("Published:"), "Ensemble of 2 models" in pred.reasoning),
-      (False, True))
+      sorted([["member", OPUS_AGENT], ["benched", SONNET_DIRECT], ["shadow", SOL]]))
+check("3g. published = the second run",
+      max(abs(a - c) for a, c in zip([p.percentile for p in pred.prediction_value.get_cdf()],
+                                     [p.percentile for p in cdf_of("facts\n" + block(q, 0.1), qq, False).get_cdf()])) < 1e-12,
+      True)
+check("3g. comment names the agent alone", pred.reasoning.startswith(
+    f"Published: the forecast of the agent {OPUS_AGENT} alone"), True)
+check("3g. warning logged", bool(capture.has("its second run published")), True)
+
+# Both runs fail: the pool of the other members, as before.
+AGENT_QUEUE[:] = ["error", "error"]
+qq = fr.question_object(dict(rows[46563], post_id=46998))
+qq.id_of_post = 46998
+pred = asyncio.run(b._run_forecast_on_numeric(qq, "research"))
+check("3g. both runs fail: the pool", (sorted([r["role"], r["model"]] for r in records(46998)), "Ensemble of 2 models" in pred.reasoning),
+      (sorted([["member", SONNET_DIRECT], ["member", SOL], ["shadow", SOL]]), True))
 
 # Binary and multiple choice: one run.
 AGENT_QUEUE.clear()

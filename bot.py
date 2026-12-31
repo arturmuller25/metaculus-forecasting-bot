@@ -1161,8 +1161,18 @@ class ForecasterBot(ForecastBot):
         second = results[len(members) + len(reserve)] if twice else None
         partner = results[len(members) + len(reserve) + len(second_ask)] if partner_ask else None
         alone = None
+        promoted = False
         if alone_on:
             agent = results[agent_at]
+            if (agent is None or not _publishes_alone(agent[0])) and second is not None and _publishes_alone(second[0]):
+                # The first run gave nothing to publish and the second did: the
+                # second is the agent's answer, under the agent's own name.
+                # (Until 2026-12-31 it was kept as a shadow and the other
+                # members, or the partner by itself, were published: 3 of 91
+                # numeric questions.)
+                agent = (second[0].removesuffix(TWICE_SUFFIX), second[1], second[2])
+                second, promoted = None, True
+                _record(question, agent[0], "member", agent[1], _agent_fields(agent[0], "member", agent[2]))
             if agent is not None and _publishes_alone(agent[0]):
                 alone = agent
             elif partner is not None:
@@ -1180,6 +1190,8 @@ class ForecasterBot(ForecastBot):
             _record(question, second[0], role, second[1], _agent_fields(second[0], role, second[2]))
             if role == "shadow":
                 second = None
+        elif promoted:
+            logger.warning(f"{question.page_url}: the agent's first run gave no answer; its second run published")
         elif twice:
             logger.warning(f"{question.page_url}: the agent's second run gave no answer; one run published")
         if partner is not None:
