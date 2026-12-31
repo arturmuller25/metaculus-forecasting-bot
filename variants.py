@@ -48,6 +48,10 @@ agent alone where it was published alone.
   clip_0.05            the binary forecast kept between 5% and 95% (GJP, G5)
   open_tail_2pct       at least 2% of the mass beyond each open bound (nostreambot)
   stretch_1.5_cap10    the binary forecast times 1.5 in log-odds, not past 10% or 90% (Pirohuni)
+  release_narrow_0.7   official statistical releases (inflation, GDP, unemployment...): member CDFs
+                       at 0.7 of the width production uses
+  mc_flat_names_0.8    multiple choice between names (not number or date ranges), each option to
+                       the power 0.8
 
 The base. A variant that adds one step to the forecast, or changes who
 answers, is built on what production publishes now, the titulars given to the
@@ -429,6 +433,33 @@ async def narrow_market(case: Case) -> list[float]:
         return await current(case)
     cdf = await fr.published_cdf(_points(case.members.values()), case.question, integer=case.integer, widen=0.69,
                                  one_pass=_one_pass_then(case))
+    return [float(x) for x in cdf]
+
+
+# 2026-12-31 (resultados_2026-12-31/codigo_aberto/codigo-a.md, 2.3): on 20
+# resolved official releases three quarters of the outcomes fell in the middle
+# half of our curve, and 0.7 of the width gained 7.2 per question [+2.5; +11.1]
+# where it cost 14.4 on the other 240. The group was found by looking at
+# eleven, where luck of that size shows up about 40% of the time, and it falls
+# to 2.1 [-9.5; +11.0] on the 7 since 2026-11-14: only later outcomes count,
+# and not before 20 of them.
+_RELEASE = re.compile(
+    r"\b(cpi|hicp|consumer price|inflation|ipca|ppi|pce|corporate goods|gdp|unemployment|payrolls?|retail sales|"
+    r"industrial production|pmi|trade balance|housing starts|jobless|home sales|exports|imports)\b", re.I)
+
+
+def is_release(title: str) -> bool:
+    """An official economic release that comes out once, against a consensus."""
+    return bool(_RELEASE.search(title))
+
+
+async def release_narrow(case: Case) -> list[float]:
+    import forecast_replay as fr
+
+    if not is_release(case.row.get("title", "")):
+        return await current(case)
+    cdf = await fr.published_cdf(_points(case.members.values()), case.question, integer=case.integer,
+                                 widen=0.7 * _width(case), one_pass=_one_pass_then(case))
     return [float(x) for x in cdf]
 
 
@@ -814,6 +845,22 @@ def mc_powered(k: float) -> Callable[[Case], Awaitable[list[float]]]:
     return build
 
 
+def in_ranges(options: list[str]) -> bool:
+    """Whether most options are number or date ranges (a digit in 60% of them or more), not names."""
+    return sum(bool(re.search(r"\d", o)) for o in options) >= 0.6 * len(options)
+
+
+async def mc_flat_names(case: Case) -> list[float]:
+    """
+    Flatter only where the options are names: over five bots (2026-12-31,
+    previsoes-publicas.md 4.5) the power 0.8 gained 3.8 per question
+    [-0.6; +8.7] on 40 questions between names and lost 2.3 [-5.0; +0.6] on
+    34 between ranges or counts, two effects mc_power_0.8 adds up.
+    """
+    values = await current(case)
+    return values if in_ranges(case.row["post_json"]["question"]["options"]) else powered(values, 0.8)
+
+
 TODAY = Variant("today", "titular", "free", 0.0, GROUPS_ALL, SELECTION_END, today,
                 "the pool as production publishes it")
 
@@ -891,8 +938,14 @@ VARIANTS = (
             "multiple choice: each option's probability to the power 1.5, renormalized (KCAP2.0)"),
     # 2026-12-30: on 14 resolved answers of the agent the favorite got 58% and
     # came true in 50%; 0.8 gained 7 points per question with an interval
-    # from -2 to +18, chosen on those answers, so only later ones count.
-    Variant("mc_power_0.8", MC_POOL, "free", 0.5, MULTIPLE_CHOICE, "2026-12-30", mc_powered(0.8),
+    # from -2 to +18, chosen on those answers, so only later ones count. No
+    # question published from 2026-12-28 on (MiniBench 33234) had resolved by
+    # the 31st: the round counts for this one and the two below.
+    Variant("mc_power_0.8", MC_POOL, "free", 0.5, MULTIPLE_CHOICE, "2026-12-28", mc_powered(0.8),
             "multiple choice: each option's probability to the power 0.8, renormalized (flatter)"),
+    Variant("mc_flat_names_0.8", MC_POOL, "free", 0.5, MULTIPLE_CHOICE, "2026-12-28", mc_flat_names,
+            "multiple choice between names, not ranges: each option's probability to the power 0.8"),
+    Variant("release_narrow_0.7", WIDTH, "free", 0.5, NUMERIC, "2026-12-28", release_narrow,
+            "official releases (inflation, GDP, unemployment...): 0.7 of the width in production"),
 )
 BY_NAME = {v.name: v for v in VARIANTS}
